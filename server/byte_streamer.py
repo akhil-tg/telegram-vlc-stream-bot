@@ -2,111 +2,89 @@
 ByteStreamer - Advanced file streaming with caching and session management
 Inspired by: https://github.com/eyaadh/megadlbot_oss
 """
-import math
+import time
 import asyncio
 import logging
-from typing import Dict, Union, AsyncGenerator
+from collections import OrderedDict
+from typing import Union, AsyncGenerator
 from pyrogram import Client
 from pyrogram.file_id import FileId, FileType, ThumbnailSource
 from pyrogram.session import Session, Auth
-from pyrogram.errors import AuthBytesInvalid, FileMigrate, FloodWait
+from pyrogram.errors import (
+    AuthBytesInvalid, FileMigrate, FloodWait,
+    FileReferenceExpired, FileReferenceModified,
+)
 from pyrogram import raw, utils
 
 logger = logging.getLogger(__name__)
 
+MAX_FILE_REF_RETRIES = 3
+MAX_MIGRATE_RETRIES = 5
+
+
+class TTLCache:
+    """Simple bounded cache with per-entry TTL and max size."""
+
+    def __init__(self, maxsize: int = 1024, ttl: int = 600):
+        self._maxsize = maxsize
+        self._ttl = ttl
+        self._cache: OrderedDict[str, tuple] = OrderedDict()
+
+    def get(self, key: str):
+        if key in self._cache:
+            value, ts = self._cache[key]
+            if time.monotonic() - ts < self._ttl:
+                self._cache.move_to_end(key)
+                return value
+            del self._cache[key]
+        return None
+
+    def set(self, key: str, value):
+        if key in self._cache:
+            del self._cache[key]
+        elif len(self._cache) >= self._maxsize:
+            self._cache.popitem(last=False)
+        self._cache[key] = (value, time.monotonic())
+
+    def clear(self):
+        self._cache.clear()
+
 
 class ByteStreamer:
     """
-    A custom class that holds the cache of a specific client and streaming functions.
-    
-    Attributes:
-        client: The Pyrogram client instance
-        cached_file_ids: Dict of cached file IDs and their properties
-        clean_timer: Cache cleanup interval in seconds (default: 30 minutes)
-    
-    Functions:
-        get_file_properties: Returns cached or fetches file properties
-        generate_media_session: Creates/returns media session for specific DC
-        get_location: Returns InputFileLocation for the file
-        yield_file: Yields file chunks for streaming
-        clean_cache: Periodically cleans the cache
+    Handles file streaming with automatic file_reference refresh
+    and DC migration support.
     """
 
     def __init__(self, client: Client):
-        """Initialize ByteStreamer with a client."""
-        self.clean_timer = 30 * 60  # 30 minutes
         self.client: Client = client
-        self.cached_file_ids: Dict[int, FileId] = {}
-        asyncio.create_task(self.clean_cache())
         logger.info("ByteStreamer initialized")
 
-    async def get_file_properties(self, chat_id: int, message_id: int) -> FileId:
-        """
-        Returns the properties of a media file in a FileId class.
-        If cached, returns cached results. Otherwise, fetches and caches.
-        
-        Args:
-            chat_id: Telegram chat ID
-            message_id: Telegram message ID
-            
-        Returns:
-            FileId: File properties
-        """
-        cache_key = f"{chat_id}:{message_id}"
-        
-        if cache_key not in self.cached_file_ids:
-            await self.generate_file_properties(chat_id, message_id)
-            logger.debug(f"Cached file properties for {cache_key}")
-        
-        return self.cached_file_ids[cache_key]
+    async def close(self):
+        logger.info("ByteStreamer closed")
 
-    async def generate_file_properties(self, chat_id: int, message_id: int) -> FileId:
-        """
-        Generates and caches the properties of a media file.
-        
-        Args:
-            chat_id: Telegram chat ID
-            message_id: Telegram message ID
-            
-        Returns:
-            FileId: File properties
-        """
+    def get_file_properties_from_media(self, media) -> FileId:
+        """Decode FileId directly from an already-fetched media object.
+        Always decodes fresh — file_references rotate and caching them causes stale refs."""
+        return FileId.decode(media.file_id)
+
+    async def refresh_file_reference(self, chat_id: int, message_id: int) -> FileId:
+        """Re-fetch message from Telegram to get a fresh file_reference."""
         try:
             msg = await self.client.get_messages(chat_id, message_id)
-            
             if not msg or not msg.media:
                 raise ValueError(f"No media found in message {message_id}")
-            
             media = getattr(msg, msg.media.value)
-            file_id = FileId.decode(media.file_id)
-            
-            cache_key = f"{chat_id}:{message_id}"
-            self.cached_file_ids[cache_key] = file_id
-            
-            logger.debug(f"Generated file ID for {cache_key}")
-            return file_id
-            
+            return self.get_file_properties_from_media(media)
         except Exception as e:
-            logger.error(f"Failed to generate file properties: {e}")
+            logger.error("Failed to refresh file reference for %s/%s: %s", chat_id, message_id, e)
             raise
 
     async def generate_media_session(self, client: Client, file_id: FileId) -> Session:
-        """
-        Generates or returns cached media session for the DC containing the file.
-        This is required for getting bytes from Telegram servers.
-        
-        Args:
-            client: Pyrogram client
-            file_id: Decoded file ID
-            
-        Returns:
-            Session: Media session for the file's DC
-        """
         media_session = client.media_sessions.get(file_id.dc_id, None)
 
         if media_session is None:
             if file_id.dc_id != await client.storage.dc_id():
-                # File is on a different DC, need to create session
                 media_session = Session(
                     client,
                     file_id.dc_id,
@@ -118,13 +96,11 @@ class ByteStreamer:
                 )
                 await media_session.start()
 
-                # Export and import authorization
                 for attempt in range(6):
                     try:
                         exported_auth = await client.invoke(
                             raw.functions.auth.ExportAuthorization(dc_id=file_id.dc_id)
                         )
-                        
                         await media_session.send(
                             raw.functions.auth.ImportAuthorization(
                                 id=exported_auth.id, bytes=exported_auth.bytes
@@ -132,13 +108,12 @@ class ByteStreamer:
                         )
                         break
                     except AuthBytesInvalid:
-                        logger.debug(f"Invalid auth bytes for DC {file_id.dc_id}, attempt {attempt + 1}")
+                        logger.debug("Invalid auth bytes for DC %s, attempt %s", file_id.dc_id, attempt + 1)
                         if attempt == 5:
                             await media_session.stop()
                             raise
                         continue
             else:
-                # File is on same DC as client
                 media_session = Session(
                     client,
                     file_id.dc_id,
@@ -147,12 +122,12 @@ class ByteStreamer:
                     is_media=True,
                 )
                 await media_session.start()
-            
-            logger.debug(f"Created media session for DC {file_id.dc_id}")
+
+            logger.debug("Created media session for DC %s", file_id.dc_id)
             client.media_sessions[file_id.dc_id] = media_session
         else:
-            logger.debug(f"Using cached media session for DC {file_id.dc_id}")
-        
+            logger.debug("Using cached media session for DC %s", file_id.dc_id)
+
         return media_session
 
     @staticmethod
@@ -161,15 +136,6 @@ class ByteStreamer:
         raw.types.InputDocumentFileLocation,
         raw.types.InputPeerPhotoFileLocation,
     ]:
-        """
-        Returns the InputFileLocation for the media file.
-        
-        Args:
-            file_id: Decoded file ID
-            
-        Returns:
-            InputFileLocation: Location object for the file
-        """
         file_type = file_id.file_type
 
         if file_type == FileType.CHAT_PHOTO:
@@ -200,19 +166,64 @@ class ByteStreamer:
                 thumb_size=file_id.thumbnail_size,
             )
         else:
-            # Document, Video, Audio, etc.
             location = raw.types.InputDocumentFileLocation(
                 id=file_id.media_id,
                 access_hash=file_id.access_hash,
                 file_reference=file_id.file_reference,
                 thumb_size=file_id.thumbnail_size,
             )
-        
+
         return location
+
+    async def _stream_chunks(
+        self,
+        initial_response,
+        media_session,
+        location,
+        start_part: int,
+        start_offset: int,
+        first_part_cut: int,
+        last_part_cut: int,
+        part_count: int,
+        chunk_size: int,
+    ) -> AsyncGenerator[bytes, None]:
+        """Core chunk-yield loop used by yield_file and FileMigrate retry."""
+        current_part = start_part
+        offset = start_offset
+        r = initial_response
+
+        if isinstance(r, raw.types.upload.File):
+            while True:
+                chunk = r.bytes
+                if not chunk:
+                    break
+
+                if part_count == 1:
+                    yield chunk[first_part_cut:last_part_cut]
+                elif current_part == 1:
+                    yield chunk[first_part_cut:]
+                elif current_part == part_count:
+                    yield chunk[:last_part_cut]
+                else:
+                    yield chunk
+
+                current_part += 1
+                offset += chunk_size
+
+                if current_part > part_count:
+                    break
+
+                r = await media_session.send(
+                    raw.functions.upload.GetFile(
+                        location=location, offset=offset, limit=chunk_size
+                    ),
+                )
 
     async def yield_file(
         self,
         file_id: FileId,
+        chat_id: int,
+        message_id: int,
         offset: int,
         first_part_cut: int,
         last_part_cut: int,
@@ -220,24 +231,16 @@ class ByteStreamer:
         chunk_size: int,
     ) -> AsyncGenerator[bytes, None]:
         """
-        Custom generator that yields the bytes of the media file.
-        
-        Args:
-            file_id: Decoded file ID
-            offset: Starting byte offset
-            first_part_cut: Bytes to skip in first chunk
-            last_part_cut: Bytes to keep in last chunk
-            part_count: Number of chunks to fetch
-            chunk_size: Size of each chunk
-            
-        Yields:
-            bytes: File chunks
+        Yield file chunks with automatic handling for:
+        - FileReferenceExpired: re-fetches message, gets fresh reference, retries
+        - FileMigrate: switches to correct DC, retries
+        - FloodWait: sleeps and retries
         """
         client = self.client
         current_part = 1
-        
-        logger.debug(f"Starting to yield file with {part_count} parts")
-        
+
+        logger.debug("Starting to yield file %s/%s with %s parts", chat_id, message_id, part_count)
+
         media_session = await self.generate_media_session(client, file_id)
         location = await self.get_location(file_id)
 
@@ -247,50 +250,94 @@ class ByteStreamer:
                     location=location, offset=offset, limit=chunk_size
                 ),
             )
-            
-            if isinstance(r, raw.types.upload.File):
-                while True:
-                    chunk = r.bytes
-                    if not chunk:
-                        break
-                    
-                    # Handle first/last part cutting for precise range requests
-                    if part_count == 1:
-                        yield chunk[first_part_cut:last_part_cut]
-                    elif current_part == 1:
-                        yield chunk[first_part_cut:]
-                    elif current_part == part_count:
-                        yield chunk[:last_part_cut]
-                    else:
-                        yield chunk
 
-                    current_part += 1
-                    offset += chunk_size
+            async for chunk in self._stream_chunks(
+                r, media_session, location,
+                current_part, offset, first_part_cut, last_part_cut,
+                part_count, chunk_size
+            ):
+                yield chunk
+                current_part += 1
+                offset += chunk_size
 
-                    if current_part > part_count:
-                        break
+        except (FileReferenceExpired, FileReferenceModified) as e:
+            logger.warning("FileReference expired for %s/%s, refreshing...", chat_id, message_id)
+            for attempt in range(MAX_FILE_REF_RETRIES):
+                try:
+                    file_id = await self.refresh_file_reference(chat_id, message_id)
+                    location = await self.get_location(file_id)
+                    media_session = await self.generate_media_session(client, file_id)
+                    remaining_parts = part_count - current_part + 1
+                    if remaining_parts > 0:
+                        async for chunk in self.yield_file(
+                            file_id, chat_id, message_id,
+                            offset, 0, last_part_cut,
+                            remaining_parts, chunk_size
+                        ):
+                            yield chunk
+                    return
+                except (FileReferenceExpired, FileReferenceModified):
+                    logger.warning("FileReference still expired after refresh, attempt %s/%s", attempt + 1, MAX_FILE_REF_RETRIES)
+                    if attempt < MAX_FILE_REF_RETRIES - 1:
+                        await asyncio.sleep(1)
+                    continue
+            logger.error("Failed to refresh file reference after %s attempts for %s/%s", MAX_FILE_REF_RETRIES, chat_id, message_id)
 
+        except FileMigrate as e:
+            target_dc = e.value
+            logger.warning("FileMigrate to DC %s for %s/%s", target_dc, chat_id, message_id)
+            for attempt in range(MAX_MIGRATE_RETRIES):
+                try:
+                    if target_dc in client.media_sessions:
+                        old_session = client.media_sessions.pop(target_dc)
+                        try:
+                            await old_session.stop()
+                        except Exception:
+                            pass
+
+                    media_session = await self.generate_media_session(client, file_id)
+                    location = await self.get_location(file_id)
                     r = await media_session.send(
                         raw.functions.upload.GetFile(
                             location=location, offset=offset, limit=chunk_size
                         ),
                     )
-        except (TimeoutError, AttributeError) as e:
-            logger.error(f"Error while yielding file: {e}")
-        except FloodWait as e:
-            logger.warning(f"FloodWait during file yield: {e.value}s")
-            await asyncio.sleep(e.value)
-        except Exception as e:
-            logger.exception(f"Unexpected error during file yield: {e}")
-        finally:
-            logger.debug(f"Finished yielding file with {current_part - 1} parts")
+                    async for chunk in self._stream_chunks(
+                        r, media_session, location,
+                        current_part, offset, first_part_cut, last_part_cut,
+                        part_count, chunk_size
+                    ):
+                        yield chunk
+                        current_part += 1
+                        offset += chunk_size
+                    return
+                except FileMigrate as inner_e:
+                    e = inner_e
+                    target_dc = e.value
+                    logger.info("Still migrating, attempt %s/%s", attempt + 1, MAX_MIGRATE_RETRIES)
+                    continue
+                except Exception as retry_err:
+                    logger.exception("Retry after FileMigrate failed: %s", retry_err)
+                    return
+            logger.error("Exceeded max DC migration attempts for %s/%s", chat_id, message_id)
 
-    async def clean_cache(self) -> None:
-        """
-        Periodically cleans the cache to reduce memory usage.
-        Runs every 30 minutes by default.
-        """
-        while True:
-            await asyncio.sleep(self.clean_timer)
-            self.cached_file_ids.clear()
-            logger.debug("Cleaned file cache")
+        except FloodWait as e:
+            logger.warning("FloodWait during file yield: %s", e.value)
+            await asyncio.sleep(e.value)
+            remaining_parts = part_count - current_part + 1
+            if remaining_parts > 0:
+                async for chunk in self.yield_file(
+                    file_id, chat_id, message_id,
+                    offset, 0, last_part_cut,
+                    remaining_parts, chunk_size
+                ):
+                    yield chunk
+
+        except (TimeoutError, AttributeError) as e:
+            logger.error("Error while yielding file: %s", e)
+
+        except Exception as e:
+            logger.exception("Unexpected error during file yield: %s", e)
+
+        finally:
+            logger.debug("Finished yielding file with %s parts", current_part - 1)

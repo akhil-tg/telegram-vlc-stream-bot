@@ -4,7 +4,7 @@
 
   <br><br>
 
-  <a href="https://github.com/ytcreatorstudio2001/telegram-vlc-stream-bot">
+  <a href="https://github.com/akhil-tg/telegram-vlc-stream-bot">
     <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&size=35&duration=3000&pause=1000&color=2CA5E0&center=true&vCenter=true&width=700&lines=Telegram+VLC+Stream+Bot;Stream+Movies+Directly;No+Downloads+Required;Fast+Simple+Secure" alt="Typing SVG" />
   </a>
 
@@ -18,14 +18,14 @@
 
   <br>
 
-  <a href="https://github.com/ytcreatorstudio2001/telegram-vlc-stream-bot/stargazers">
-    <img src="https://img.shields.io/github/stars/ytcreatorstudio2001/telegram-vlc-stream-bot?style=social" alt="GitHub stars"/>
+  <a href="https://github.com/akhil-tg/telegram-vlc-stream-bot/stargazers">
+    <img src="https://img.shields.io/github/stars/akhil-tg/telegram-vlc-stream-bot?style=social" alt="GitHub stars"/>
   </a>
-  <a href="https://github.com/ytcreatorstudio2001/telegram-vlc-stream-bot/network/members">
-    <img src="https://img.shields.io/github/forks/ytcreatorstudio2001/telegram-vlc-stream-bot?style=social" alt="GitHub forks"/>
+  <a href="https://github.com/akhil-tg/telegram-vlc-stream-bot/network/members">
+    <img src="https://img.shields.io/github/forks/akhil-tg/telegram-vlc-stream-bot?style=social" alt="GitHub forks"/>
   </a>
-  <a href="https://github.com/ytcreatorstudio2001/telegram-vlc-stream-bot/watchers">
-    <img src="https://img.shields.io/github/watchers/ytcreatorstudio2001/telegram-vlc-stream-bot?style=social" alt="GitHub watchers"/>
+  <a href="https://github.com/akhil-tg/telegram-vlc-stream-bot/watchers">
+    <img src="https://img.shields.io/github/watchers/akhil-tg/telegram-vlc-stream-bot?style=social" alt="GitHub watchers"/>
   </a>
 
 </div>
@@ -60,7 +60,7 @@
 | 🖥️ **Multi-Platform** | Compatible with PC, Android, iOS, and TV. |
 | ⛔ **No Limits** | Supports large files (2GB+) with ease. |
 | 🔐 **Secure** | Safe interaction with Telegram API. |
-| ☁️ **Easy Deploy** | Ready for Koyeb, Heroku, and VPS. |
+| ☁️ **Easy Deploy** | Ready for Koyeb, Docker, and VPS. |
 | 👮‍♂️ **Admin Panel** | Built-in dashboard to manage users & settings. |
 | 🗄️ **Database** | MongoDB support for persistent user data. |
 
@@ -74,7 +74,7 @@
 
 ```mermaid
 graph LR
-    A[� Telegram Cloud] -->|File Stream| B(🤖 Bot Server / FastAPI)
+    A[Telegram Cloud] -->|File Stream| B(🤖 Bot Server / FastAPI)
     B -->|HTTP Stream| C[🎥 VLC Player / User]
     D[👤 User Command] -->|Request| B
     style A fill:#2CA5E0,stroke:#1a8ac7,stroke-width:2px,color:#fff
@@ -87,7 +87,7 @@ graph LR
 
 ---
 
-## �🛠️ Deployment
+## 🛠️ Deployment
 
 ### 🚀 One-Click Deploy (Koyeb)
 
@@ -111,10 +111,13 @@ graph LR
 | `API_HASH` | Your Telegram API Hash | Get from [my.telegram.org](https://my.telegram.org) |
 | `BOT_TOKEN` | Your Bot Token | Get from [@BotFather](https://t.me/BotFather) |
 | `URL` | The public URL of your app | `https://your-app.koyeb.app` |
+| `HOST` | Bind address for the server | `0.0.0.0` |
+| `PORT` | Port for the streaming server | `8080` |
 | `ADMINS` | Admin User IDs (space separated) | `123456789 987654321` |
 | `DATABASE_URL` | MongoDB Connection String | `mongodb+srv://...` |
 | `FORCE_SUB_CHANNEL` | Force Subscribe Channel ID/Username | `@MyChannel` or `-100...` |
 | `LOG_CHANNEL` | Channel ID for Logs | `-100xxxxxxx` |
+| `SESSION_DIR` | Directory for session files | `/app/sessions` |
 
 </div>
 
@@ -132,7 +135,7 @@ graph LR
 
 **1️⃣ Clone the repo:**
 ```bash
-git clone https://github.com/ytcreatorstudio2001/telegram-vlc-stream-bot.git
+git clone https://github.com/akhil-tg/telegram-vlc-stream-bot.git
 cd telegram-vlc-stream-bot
 ```
 
@@ -191,7 +194,7 @@ The bot features a powerful admin dashboard to manage your bot easily.
 | 📢 **Broadcast** | Send messages to all users. |
 | 🖼️ **Banners** | Manage welcome banners. |
 | 🔒 **Force Sub** | Check subscription settings. |
-| 🔄 **Control** | Restart bot remotely. |
+| ❌ **Close** | Close the admin panel. |
 
 </div>
 
@@ -224,7 +227,7 @@ Contributions are always welcome! Here's how you can help:
 
   <br><br>
 
-  <a href="https://github.com/ytcreatorstudio2001">
+  <a href="https://github.com/akhil-tg">
     <img src="https://img.shields.io/badge/GitHub-Akhil_TG-181717?style=for-the-badge&logo=github"/>
   </a>
   <a href="https://t.me/akhil_tg">
@@ -247,8 +250,8 @@ Contributions are always welcome! Here's how you can help:
 
   <br>
 
-  <a href="https://hits.sh/github.com/ytcreatorstudio2001/telegram-vlc-stream-bot/">
-    <img src="https://hits.sh/github.com/ytcreatorstudio2001/telegram-vlc-stream-bot.svg?style=for-the-badge&label=Visitors&color=2CA5E0" alt="Hits"/>
+  <a href="https://hits.sh/github.com/akhil-tg/telegram-vlc-stream-bot/">
+    <img src="https://hits.sh/github.com/akhil-tg/telegram-vlc-stream-bot.svg?style=for-the-badge&label=Visitors&color=2CA5E0" alt="Hits"/>
   </a>
 
 </div>

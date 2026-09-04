@@ -166,6 +166,20 @@ class Database:
             logger.error(f"Error incrementing files: {e}")
             return False
 
+    async def increment_user_stats(self, user_id):
+        """Increment both streams and files counters in a single DB operation."""
+        try:
+            if not await self._check_connection():
+                return False
+            await self.col.update_one(
+                {'id': int(user_id)},
+                {'$inc': {'total_streams': 1, 'total_files': 1}}
+            )
+            return True
+        except Exception as e:
+            logger.error(f"Error incrementing user stats: {e}")
+            return False
+
     async def increment_batch_requests(self, user_id):
         """Increment user's total batch requests counter"""
         try:

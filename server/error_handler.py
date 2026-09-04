@@ -1,23 +1,32 @@
 import logging
 import traceback
-from fastapi import Request, Response
-from starlette.middleware.base import BaseHTTPMiddleware
 
 logger = logging.getLogger(__name__)
 
-class AIErrorMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
+
+class AIErrorMiddleware:
+    """
+    Raw ASGI middleware that does NOT buffer StreamingResponse bodies.
+    Unlike Starlette's BaseHTTPMiddleware, this passes the response
+    body through without reading it into memory.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
         try:
-            response = await call_next(request)
-            return response
+            await self.app(scope, receive, send)
         except Exception as exc:
-            # Capture the full traceback
             tb_str = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-            
-            # Analyze the error (Simple AI Simulation)
+
             diagnosis = "Unknown Error"
             recommendation = "Check logs for details."
-            
+
             if "FileMigrate" in str(exc) or "FILE_MIGRATE" in str(exc):
                 diagnosis = "Data Center Migration Error"
                 recommendation = "The file is on a different server (DC). The bot attempted to switch DCs but failed."
@@ -30,25 +39,20 @@ class AIErrorMiddleware(BaseHTTPMiddleware):
             elif "FloodWait" in str(exc):
                 diagnosis = "Telegram Rate Limit"
                 recommendation = "Too many requests. The bot must wait before retrying."
-            
-            # Log the structured report
+
             log_report = (
                 f"\n{'='*40}\n"
-                f"🚨 AI ERROR DIAGNOSIS SYSTEM 🚨\n"
+                f"AI ERROR DIAGNOSIS SYSTEM\n"
                 f"{'='*40}\n"
-                f"📍 Request: {request.method} {request.url}\n"
-                f"❌ Error Type: {type(exc).__name__}\n"
-                f"💬 Message: {str(exc)}\n"
-                f"🧐 Diagnosis: {diagnosis}\n"
-                f"💡 Recommendation: {recommendation}\n"
+                f"Request: {scope.get('method', '?')} {scope.get('path', '?')}\n"
+                f"Error Type: {type(exc).__name__}\n"
+                f"Message: {str(exc)}\n"
+                f"Diagnosis: {diagnosis}\n"
+                f"Recommendation: {recommendation}\n"
                 f"{'-'*40}\n"
-                f"📜 Traceback:\n{tb_str}\n"
+                f"Traceback:\n{tb_str}\n"
                 f"{'='*40}\n"
             )
-            
-            # Print to stdout/logs so it appears in Koyeb
-            print(log_report)
+
             logger.error(log_report)
-            
-            # Re-raise to let FastAPI handle the 500 response
             raise exc

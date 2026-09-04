@@ -8,6 +8,7 @@ or any media player without requiring a full download.
 
 import os
 import sys
+import asyncio
 
 # Ensure the working directory and sys.path are set to the script's directory
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -16,73 +17,86 @@ if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 
 import logging
+from logging.handlers import RotatingFileHandler
 import uvicorn
 from fastapi import FastAPI
 from bot_client import bot
-from server.routes_improved import router
+from server.routes_improved import router, init_streamer, shutdown_streamer
 from config import Config
-# Delete old session files on startup
-session_file = "TelegramStreamBot.session"
-if os.path.exists(session_file):
-    os.remove(session_file)
-    print(f"Removed old session: {session_file}")
 
-# Configure logging
+# Only delete corrupt/empty session files (not healthy ones)
+session_file = "TelegramStreamBot.session"
+if os.path.exists(session_file) and os.path.getsize(session_file) == 0:
+    os.remove(session_file)
+
+# Configure logging with rotation
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     handlers=[
-        logging.FileHandler("bot.log"),
+        RotatingFileHandler("bot.log", maxBytes=5*1024*1024, backupCount=3),
         logging.StreamHandler()
     ]
 )
 logger = logging.getLogger(__name__)
+
+# Track active streams for graceful shutdown
+active_streams = 0
+shutdown_event = asyncio.Event()
 
 from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if not Config.API_ID or not Config.API_HASH or not Config.BOT_TOKEN:
-        print("ERROR: API_ID, API_HASH, or BOT_TOKEN not found in .env file.")
-        print("Please fill in your Telegram API details in the .env file.")
+        logger.error("API_ID, API_HASH, or BOT_TOKEN not found in .env file.")
     else:
-        import asyncio
         from pyrogram.errors import FloodWait
         max_retries = 3
         for attempt in range(max_retries):
             try:
-                logger.info(f"Attempting to start bot (Attempt {attempt + 1}/{max_retries})...")
+                logger.info("Attempting to start bot (Attempt %s/%s)...", attempt + 1, max_retries)
                 bot.boot_status = f"Connecting... (Attempt {attempt + 1})"
                 await bot.start()
                 bot.boot_status = "Online"
+                # Initialize ByteStreamer eagerly
+                init_streamer(bot)
                 logger.info("Bot Started!")
-                print("Bot Started!")
                 break
             except FloodWait as e:
                 wait_time = e.value
                 bot.boot_status = f"FloodWait: Waiting {wait_time}s"
-                logger.warning(f"FloodWait: Telegram requires a wait of {wait_time} seconds.")
-                print(f"Waiting {wait_time} seconds before retry...")
+                logger.warning("FloodWait: Telegram requires a wait of %s seconds.", wait_time)
                 await asyncio.sleep(wait_time)
             except Exception as e:
                 bot.boot_status = f"Error: {e}"
-                logger.error(f"Failed to start bot: {e}")
-                print(f"Failed to start bot: {e}")
+                logger.error("Failed to start bot: %s", e)
                 if attempt < max_retries - 1:
-                    print(f"Retrying in 5 seconds...")
                     await asyncio.sleep(5)
                 else:
                     bot.boot_status = "Failed to start (Max retries)"
-                    print("Max retries reached. Bot will not start.")
+                    logger.error("Max retries reached. Bot will not start.")
                     break
-    
+
     yield
-    
+
+    # Graceful shutdown: wait for active streams to complete (max 10s)
+    if active_streams > 0:
+        logger.info("Waiting for %s active stream(s) to complete...", active_streams)
+        try:
+            await asyncio.wait_for(shutdown_event.wait(), timeout=10.0)
+        except asyncio.TimeoutError:
+            logger.warning("Timed out waiting for active streams, forcing shutdown")
+
     try:
+        await shutdown_streamer()
+        # Clean up DC clients
+        from server.dc_manager import cleanup_dc_clients
+        await cleanup_dc_clients()
         await bot.stop()
-        print("Bot Stopped")
+        logger.info("Bot Stopped")
     except Exception as e:
-        print(f"Bot shutdown error: {e}")
+        logger.error("Bot shutdown error: %s", e)
 
 app = FastAPI(lifespan=lifespan)
 

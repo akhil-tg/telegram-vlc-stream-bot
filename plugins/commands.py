@@ -5,9 +5,8 @@ Copyright (c) 2025 Akhil TG. All Rights Reserved.
 Enhanced commands plugin with batch support, better link generation, and file info
 """
 import os
+import io
 import re
-import json
-import base64
 import logging
 import random
 from pyrogram import Client, filters
@@ -15,13 +14,11 @@ from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, 
 from pyrogram.errors import FloodWait
 from config import Config
 from database import db
-from urllib.parse import quote_plus
 import asyncio
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-print("Loading enhanced commands plugin...")
+BANNERS = ["assets/banner.png", "assets/banner1.png", "assets/banner2.png", "assets/banner3.png"]
 
 
 def get_file_info(media_msg: Message) -> dict:
@@ -83,8 +80,7 @@ async def start(client: Client, message: Message):
         })
     
     # Random banner selection
-    banners = ["assets/banner.png", "assets/banner1.png", "assets/banner2.png", "assets/banner3.png"]
-    selected_banner = random.choice(banners)
+    selected_banner = random.choice(BANNERS)
     
     # Create inline keyboard buttons
     buttons = [
@@ -185,7 +181,7 @@ async def about_command(client: Client, message: Message):
         "• 🔒 Secure - no data storage\n"
         "• 📦 Batch link generation\n\n"
         "**🛠️ Technology Stack:**\n"
-        "• Python 3.8+\n"
+        "• Python 3.12+\n"
         "• FastAPI Framework\n"
         "• Pyrogram Library\n"
         "• Uvicorn Server\n\n"
@@ -235,10 +231,9 @@ async def generate_and_send_link(reply_to: Message, media_msg: Message):
         await reply_to.reply_text("❌ No media found in this message.")
         return
     
-    # Update user stats
+    # Update user stats (single DB operation instead of two)
     if db:
-        await db.increment_streams(reply_to.from_user.id)
-        await db.increment_files(reply_to.from_user.id)
+        await db.increment_user_stats(reply_to.from_user.id)
     
     # Log to channel
     if Config.LOG_CHANNEL:
@@ -251,7 +246,7 @@ async def generate_and_send_link(reply_to: Message, media_msg: Message):
                 f"**File Size:** `{format_file_size(file_info.get('file_size', 0))}`\n"
                 f"**Mime Type:** `{file_info.get('mime_type', 'Unknown')}`"
             )
-            await reply_to._client.send_message(Config.LOG_CHANNEL, log_text)
+            await reply_to._client.send_message(Config.LOG_CHANNEL, log_text)  # Pyrogram internal
         except Exception as e:
             logger.error(f"Error sending log: {e}")
     
@@ -377,38 +372,48 @@ async def batch_command(client: Client, message: Message):
     total_messages = last_msg_id - first_msg_id + 1
     links_generated = []
     
+    semaphore = asyncio.Semaphore(5)
+
+    async def fetch_single(msg_id):
+        async with semaphore:
+            msg = await client.get_messages(first_chat_id, msg_id)
+            if msg and msg.media:
+                file_info = get_file_info(msg)
+                stream_link = f"{Config.URL}/stream/{first_chat_id}/{msg_id}"
+                return {
+                    "message_id": msg_id,
+                    "file_name": file_info.get("file_name", "Unknown"),
+                    "file_size": file_info.get("file_size", 0),
+                    "stream_link": stream_link
+                }
+            return None
+    
     try:
-        for msg_id in range(first_msg_id, last_msg_id + 1):
-            try:
-                msg = await client.get_messages(first_chat_id, msg_id)
-                
-                if msg and msg.media:
-                    file_info = get_file_info(msg)
-                    stream_link = f"{Config.URL}/stream/{first_chat_id}/{msg_id}"
-                    
-                    links_generated.append({
-                        "message_id": msg_id,
-                        "file_name": file_info.get("file_name", "Unknown"),
-                        "file_size": file_info.get("file_size", 0),
-                        "stream_link": stream_link
-                    })
-                    
-                    # Update stats per file
+        # Process in batches of 5 concurrently
+        for batch_start in range(first_msg_id, last_msg_id + 1, 10):
+            batch_end = min(batch_start + 10, last_msg_id + 1)
+            batch_ids = list(range(batch_start, batch_end))
+            
+            results = await asyncio.gather(
+                *[fetch_single(mid) for mid in batch_ids],
+                return_exceptions=True
+            )
+            
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.error("Error in batch fetch: %s", result)
+                    continue
+                if result is not None:
+                    links_generated.append(result)
                     if db:
                         await db.increment_files(message.from_user.id)
-                
-                # Update progress every 10 messages
-                if len(links_generated) % 10 == 0:
-                    await sts.edit_text(
-                        f"🔄 **Generating batch links...**\n\n"
-                        f"Progress: {len(links_generated)}/{total_messages}"
-                    )
-                
-            except FloodWait as e:
-                await asyncio.sleep(e.value)
-            except Exception as e:
-                logger.error(f"Error processing message {msg_id}: {e}")
-                continue
+            
+            # Update progress
+            if len(links_generated) % 10 == 0 or batch_end > last_msg_id:
+                await sts.edit_text(
+                    f"🔄 **Generating batch links...**\n\n"
+                    f"Progress: {min(batch_end - first_msg_id, total_messages)}/{total_messages}"
+                )
         
         # Create result file
         if links_generated:
@@ -422,19 +427,20 @@ async def batch_command(client: Client, message: Message):
                     f"   Link: `{link_data['stream_link']}`\n\n"
                 )
             
-            # If too long, save to file
+            # If too long, save to file using async I/O
             if len(result_text) > 4000:
-                file_name = f"batch_links_{message.from_user.id}.txt"
-                with open(file_name, "w", encoding="utf-8") as f:
-                    for link_data in links_generated:
-                        f.write(f"{link_data['file_name']}\n")
-                        f.write(f"{link_data['stream_link']}\n\n")
+                buffer = io.BytesIO()
+                for link_data in links_generated:
+                    buffer.write(f"{link_data['file_name']}\n".encode("utf-8"))
+                    buffer.write(f"{link_data['stream_link']}\n\n".encode("utf-8"))
+                buffer.seek(0)
                 
+                file_name = f"batch_links_{message.from_user.id}.txt"
                 await message.reply_document(
-                    file_name,
+                    buffer,
+                    file_name=file_name,
                     caption=f"✅ **Batch Links Generated!**\n\n**Total Files:** {len(links_generated)}"
                 )
-                os.remove(file_name)
             else:
                 await sts.edit_text(result_text, disable_web_page_preview=True)
         else:
@@ -475,8 +481,7 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
 
     if data == "start":
         # Show welcome message again with random banner
-        banners = ["assets/banner.png", "assets/banner1.png", "assets/banner2.png", "assets/banner3.png"]
-        selected_banner = random.choice(banners)
+        selected_banner = random.choice(BANNERS)
         
         buttons = [
             [
@@ -634,7 +639,4 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
     
     # Answer the callback query
     await callback_query.answer()
-
-
-print("Enhanced commands plugin loaded successfully!")
 

@@ -19,7 +19,7 @@ services:
     health_checks:
       - http:
           port: 8000
-          path: /
+          path: /health
     instance_type: free
     regions:
       - fra

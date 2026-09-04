@@ -23,9 +23,3 @@ class Config:
     
     # Database
     DATABASE_URL = os.getenv("DATABASE_URL", "")
-    
-    # Directory to store small thumbnails or temporary data if needed
-    WORK_DIR = "work_dir"
-
-if not os.path.exists(Config.WORK_DIR):
-    os.makedirs(Config.WORK_DIR)
