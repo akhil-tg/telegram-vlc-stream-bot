@@ -12,7 +12,7 @@ from pyrogram.file_id import FileId, FileType, ThumbnailSource
 from pyrogram.session import Session, Auth
 from pyrogram.errors import (
     AuthBytesInvalid, FileMigrate, FloodWait,
-    FileReferenceExpired, FileReferenceModified,
+    FileReferenceExpired, FileReferenceInvalid,
 )
 from pyrogram import raw, utils
 
@@ -260,7 +260,7 @@ class ByteStreamer:
                 current_part += 1
                 offset += chunk_size
 
-        except (FileReferenceExpired, FileReferenceModified) as e:
+        except (FileReferenceExpired, FileReferenceInvalid) as e:
             logger.warning("FileReference expired for %s/%s, refreshing...", chat_id, message_id)
             for attempt in range(MAX_FILE_REF_RETRIES):
                 try:
@@ -276,7 +276,7 @@ class ByteStreamer:
                         ):
                             yield chunk
                     return
-                except (FileReferenceExpired, FileReferenceModified):
+                except (FileReferenceExpired, FileReferenceInvalid):
                     logger.warning("FileReference still expired after refresh, attempt %s/%s", attempt + 1, MAX_FILE_REF_RETRIES)
                     if attempt < MAX_FILE_REF_RETRIES - 1:
                         await asyncio.sleep(1)
