@@ -181,7 +181,7 @@ async def about_command(client: Client, message: Message):
         "• 🔒 Secure - no data storage\n"
         "• 📦 Batch link generation\n\n"
         "**🛠️ Technology Stack:**\n"
-        "• Python 3.12+\n"
+        "• Python 3.11+\n"
         "• FastAPI Framework\n"
         "• Pyrogram Library\n"
         "• Uvicorn Server\n\n"
