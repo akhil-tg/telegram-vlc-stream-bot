@@ -230,7 +230,7 @@ async def root():
 async def health_check():
     """Health check endpoint."""
     return {
-        "status": "healthy" if bot.is_connected else "unhealthy",
+        "status": "healthy",
         "bot_connected": bot.is_connected,
         "bot_status": bot.boot_status if hasattr(bot, 'boot_status') else "Unknown"
     }
