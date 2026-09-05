@@ -46,39 +46,41 @@ shutdown_event = asyncio.Event()
 
 from contextlib import asynccontextmanager
 
+async def _start_bot_background():
+    """Connect the bot in the background so the web server never blocks on startup."""
+    from pyrogram.errors import FloodWait
+    max_retries = 10
+    for attempt in range(max_retries):
+        try:
+            logger.info("Attempting to start bot (Attempt %s/%s)...", attempt + 1, max_retries)
+            bot.boot_status = f"Connecting... (Attempt {attempt + 1})"
+            await bot.start()
+            bot.boot_status = "Online"
+            # Initialize ByteStreamer eagerly
+            init_streamer(bot)
+            logger.info("Bot Started!")
+            return
+        except FloodWait as e:
+            wait_time = e.value
+            bot.boot_status = f"FloodWait: waiting {wait_time}s"
+            logger.warning("FloodWait: Telegram requires a wait of %s seconds.", wait_time)
+            await asyncio.sleep(wait_time)
+        except Exception as e:
+            bot.boot_status = f"Error: {e}"
+            logger.error("Failed to start bot: %s", e)
+            await asyncio.sleep(5)
+    bot.boot_status = "Failed to start (Max retries)"
+    logger.error("Max retries reached. Bot will not start.")
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    bot.task = None
     if not Config.API_ID or not Config.API_HASH or not Config.BOT_TOKEN:
         logger.error("API_ID, API_HASH, or BOT_TOKEN not found in .env file.")
+        yield
     else:
-        from pyrogram.errors import FloodWait
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                logger.info("Attempting to start bot (Attempt %s/%s)...", attempt + 1, max_retries)
-                bot.boot_status = f"Connecting... (Attempt {attempt + 1})"
-                await bot.start()
-                bot.boot_status = "Online"
-                # Initialize ByteStreamer eagerly
-                init_streamer(bot)
-                logger.info("Bot Started!")
-                break
-            except FloodWait as e:
-                wait_time = e.value
-                bot.boot_status = f"FloodWait: Waiting {wait_time}s"
-                logger.warning("FloodWait: Telegram requires a wait of %s seconds.", wait_time)
-                await asyncio.sleep(wait_time)
-            except Exception as e:
-                bot.boot_status = f"Error: {e}"
-                logger.error("Failed to start bot: %s", e)
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(5)
-                else:
-                    bot.boot_status = "Failed to start (Max retries)"
-                    logger.error("Max retries reached. Bot will not start.")
-                    break
-
-    yield
+        bot.task = asyncio.create_task(_start_bot_background())
+        yield
 
     # Graceful shutdown: wait for active streams to complete (max 10s)
     if active_streams > 0:
@@ -93,6 +95,12 @@ async def lifespan(app: FastAPI):
         # Clean up DC clients
         from server.dc_manager import cleanup_dc_clients
         await cleanup_dc_clients()
+        if getattr(bot, "task", None):
+            bot.task.cancel()
+            try:
+                await bot.task
+            except asyncio.CancelledError:
+                pass
         await bot.stop()
         logger.info("Bot Stopped")
     except Exception as e:
