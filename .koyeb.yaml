@@ -6,7 +6,7 @@ services:
     docker:
       dockerfile: Dockerfile
     ports:
-      - port: 8000
+      - port: 8080
         protocol: http
     env:
       - name: API_ID
@@ -18,7 +18,7 @@ services:
       - name: LOG_CHANNEL
     health_checks:
       - http:
-          port: 8000
+          port: 8080
           path: /health
     instance_type: free
     regions:
