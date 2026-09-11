@@ -381,7 +381,7 @@ class HTTPPoller:
         msg_text += (
             f"\n\n🔗 YOUR LINK\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"`{stream_link}`\n"
+            f"{stream_link}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n\n"
             f"⚠️ Note: Allow 10-15s for buffer\n\n"
             f"🚀 ENJOY WATCHING 🚀"
