@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from bot_client import bot
 from server.routes_improved import router, init_streamer, shutdown_streamer
 from config import Config
+from http_poller import HTTPPoller
 
 # Only delete corrupt/empty session files (not healthy ones)
 session_file = "TelegramStreamBot.session"
@@ -43,6 +44,9 @@ logger = logging.getLogger(__name__)
 # Track active streams for graceful shutdown
 active_streams = 0
 shutdown_event = asyncio.Event()
+
+# HTTP Poller instance
+http_poller: HTTPPoller = None
 
 from contextlib import asynccontextmanager
 
@@ -72,14 +76,31 @@ async def _start_bot_background():
     bot.boot_status = "Failed to start (Max retries)"
     logger.error("Max retries reached. Bot will not start.")
 
+
+async def _start_http_poller_background():
+    """Start the HTTP Bot API poller for receiving updates."""
+    global http_poller
+    await asyncio.sleep(3)  # Wait for Pyrogram to connect first
+    http_poller = HTTPPoller(pyrogram_client=bot)
+    logger.info("Starting HTTP Bot API poller...")
+    bot.boot_status = "HTTP Poller: Starting..."
+    try:
+        await http_poller.start()
+    except Exception as e:
+        logger.error("HTTP Poller error: %s", e)
+        bot.boot_status = f"HTTP Poller Error: {e}"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bot.task = None
+    bot.http_poller_task = None
     if not Config.API_ID or not Config.API_HASH or not Config.BOT_TOKEN:
         logger.error("API_ID, API_HASH, or BOT_TOKEN not found in .env file.")
         yield
     else:
         bot.task = asyncio.create_task(_start_bot_background())
+        bot.http_poller_task = asyncio.create_task(_start_http_poller_background())
         yield
 
     # Graceful shutdown: wait for active streams to complete (max 10s)
@@ -91,10 +112,21 @@ async def lifespan(app: FastAPI):
             logger.warning("Timed out waiting for active streams, forcing shutdown")
 
     try:
+        # Stop HTTP poller first
+        if http_poller:
+            await http_poller.stop()
+            logger.info("HTTP Poller Stopped")
+
         await shutdown_streamer()
         # Clean up DC clients
         from server.dc_manager import cleanup_dc_clients
         await cleanup_dc_clients()
+        if getattr(bot, "http_poller_task", None):
+            bot.http_poller_task.cancel()
+            try:
+                await bot.http_poller_task
+            except asyncio.CancelledError:
+                pass
         if getattr(bot, "task", None):
             bot.task.cancel()
             try:

@@ -6,6 +6,10 @@ Copyright (c) 2025 Akhil TG. All Rights Reserved.
 from pyrogram import Client
 from config import Config
 import os
+import shutil
+import logging
+
+logger = logging.getLogger(__name__)
 
 SESSION_DIR = os.getenv("SESSION_DIR", "/app/sessions" if os.path.exists("/app/sessions") else ".")
 os.makedirs(SESSION_DIR, exist_ok=True)
@@ -19,12 +23,13 @@ class Bot(Client):
             api_hash=Config.API_HASH,
             bot_token=Config.BOT_TOKEN,
             plugins=dict(root="plugins"),
-            workdir=SESSION_DIR
+            workdir=SESSION_DIR,
         )
         self.boot_status = "Starting..."
 
     async def start(self):
         await super().start()
+        logger.info("Pyrogram MTProto client connected successfully")
 
     async def stop(self, *args):
         try:
