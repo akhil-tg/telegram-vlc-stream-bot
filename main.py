@@ -20,13 +20,13 @@ import logging
 from logging.handlers import RotatingFileHandler
 import uvicorn
 from fastapi import FastAPI
-from bot_client import bot
+from bot_client import bot, SESSION_DIR
 from server.routes_improved import router, init_streamer, shutdown_streamer
 from config import Config
 from http_poller import HTTPPoller
 
 # Only delete corrupt/empty session files (not healthy ones)
-session_file = "TelegramStreamBot.session"
+session_file = os.path.join(SESSION_DIR, "StreamBot.session")
 if os.path.exists(session_file) and os.path.getsize(session_file) == 0:
     os.remove(session_file)
 
@@ -100,7 +100,13 @@ async def lifespan(app: FastAPI):
         yield
     else:
         bot.task = asyncio.create_task(_start_bot_background())
-        bot.http_poller_task = asyncio.create_task(_start_http_poller_background())
+        if Config.UPDATE_MODE == "botapi":
+            logger.info("Update mode: botapi (HTTP poller only; Pyrogram plugins disabled)")
+            bot.http_poller_task = asyncio.create_task(_start_http_poller_background())
+        else:
+            if Config.UPDATE_MODE != "mtproto":
+                logger.warning("Unknown UPDATE_MODE=%r, falling back to mtproto", Config.UPDATE_MODE)
+            logger.info("Update mode: mtproto (Pyrogram plugins only; HTTP poller disabled)")
         yield
 
     # Graceful shutdown: wait for active streams to complete (max 10s)

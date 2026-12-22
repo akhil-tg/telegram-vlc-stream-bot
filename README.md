@@ -118,8 +118,18 @@ graph LR
 | `FORCE_SUB_CHANNEL` | Force Subscribe Channel ID/Username | `@MyChannel` or `-100...` |
 | `LOG_CHANNEL` | Channel ID for Logs | `-100xxxxxxx` |
 | `SESSION_DIR` | Directory for session files | `/app/sessions` |
+| `UPDATE_MODE` | Update handler: `mtproto` (default) or `botapi` | `mtproto` |
+| `STREAM_SECRET` | Optional key for signing stream links (defaults to a key derived from bot credentials) | random string |
+| `STREAM_URL_TTL` | Stream link validity in seconds | `86400` |
+| `MAX_BATCH_MESSAGES` | Max messages a single `/batch` request may span | `100` |
 
 </div>
+
+> 🔐 **Signed stream links:** Each generated link includes an expiring token (`?t=...`). Links stop working after `STREAM_URL_TTL` seconds; generate a fresh link from the bot. Changing `STREAM_SECRET` (or the bot credentials when unset) invalidates all existing links.
+
+> ⚠️ **Koyeb Free Plan Sleep:** Free instances sleep after inactivity, which stops the bot. This repo includes `.github/workflows/keep-alive.yml`, which pings `/health` every 5 minutes to keep it awake. Add a repository variable named `BOT_URL` (Settings → Secrets and variables → Actions → Variables) set to your app URL, e.g. `https://your-app.koyeb.app`. For best reliability, also point a free uptime monitor (UptimeRobot, cron-job.org) at `https://your-app.koyeb.app/health`.
+
+> ℹ️ **Single Update Mode:** Do not run both Pyrogram and the HTTP poller at once — every command would be answered twice. `UPDATE_MODE=mtproto` (default) uses Pyrogram plugins only; `UPDATE_MODE=botapi` uses the HTTP poller only and disables Pyrogram plugins.
 
 ---
 

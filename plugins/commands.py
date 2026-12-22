@@ -14,6 +14,7 @@ from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, 
 from pyrogram.errors import FloodWait
 from config import Config
 from database import db
+from stream_links import make_stream_url
 import asyncio
 
 logger = logging.getLogger(__name__)
@@ -215,7 +216,7 @@ async def stream_command(client: Client, message: Message):
     await generate_and_send_link(message, msg)
 
 
-@Client.on_message(filters.private & (filters.document | filters.video | filters.audio))
+@Client.on_message(filters.private & (filters.document | filters.video | filters.audio | filters.photo))
 async def auto_stream(client: Client, message: Message):
     """Automatically generate link for private files (sent or forwarded)."""
     is_forwarded = message.forward_date is not None
@@ -251,7 +252,7 @@ async def generate_and_send_link(reply_to: Message, media_msg: Message):
             logger.error(f"Error sending log: {e}")
     
     # Generate stream link
-    stream_link = f"{Config.URL}/stream/{media_msg.chat.id}/{media_msg.id}"
+    stream_link = make_stream_url(media_msg.chat.id, media_msg.id)
     file_name = file_info.get("file_name", "Unknown")
     file_size = file_info.get('file_size', 0)
     duration = file_info.get("duration", 0)
@@ -281,7 +282,7 @@ async def generate_and_send_link(reply_to: Message, media_msg: Message):
     message_text = (
         f"╭━━ ⚡ **STREAM READY** ⚡ ━━╮\n\n"
         f"🎬 **{file_name}**\n\n"
-        f"� **Size:** `{format_file_size(file_size)}`"
+        f"📊 **Size:** `{format_file_size(file_size)}`"
     )
     
     if duration > 0:
@@ -370,6 +371,12 @@ async def batch_command(client: Client, message: Message):
         await db.increment_batch_requests(message.from_user.id)
     
     total_messages = last_msg_id - first_msg_id + 1
+    if total_messages > Config.MAX_BATCH_MESSAGES:
+        await sts.edit_text(
+            f"❌ **Range too large!**\n\n"
+            f"Maximum {Config.MAX_BATCH_MESSAGES} messages per batch request."
+        )
+        return
     links_generated = []
     
     semaphore = asyncio.Semaphore(5)
@@ -379,7 +386,7 @@ async def batch_command(client: Client, message: Message):
             msg = await client.get_messages(first_chat_id, msg_id)
             if msg and msg.media:
                 file_info = get_file_info(msg)
-                stream_link = f"{Config.URL}/stream/{first_chat_id}/{msg_id}"
+                stream_link = make_stream_url(first_chat_id, msg_id)
                 return {
                     "message_id": msg_id,
                     "file_name": file_info.get("file_name", "Unknown"),
@@ -465,7 +472,7 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
     if data.startswith("copy_"):
         try:
             _, chat_id, msg_id = data.split("_")
-            stream_link = f"{Config.URL}/stream/{chat_id}/{msg_id}"
+            stream_link = make_stream_url(int(chat_id), int(msg_id))
             
             await callback_query.answer("🔗 Link generated!", show_alert=False)
             

@@ -2,6 +2,7 @@
 ByteStreamer - Advanced file streaming with caching and session management
 Inspired by: https://github.com/eyaadh/megadlbot_oss
 """
+import copy
 import time
 import asyncio
 import logging
@@ -20,6 +21,16 @@ logger = logging.getLogger(__name__)
 
 MAX_FILE_REF_RETRIES = 3
 MAX_MIGRATE_RETRIES = 5
+
+
+def _file_id_for_dc(file_id: FileId, dc_id: int) -> FileId:
+    """Return a copy of FileId pointing at a different data center."""
+    new_file_id = copy.copy(file_id)
+    try:
+        new_file_id.dc_id = dc_id
+    except Exception:
+        object.__setattr__(new_file_id, "dc_id", dc_id)
+    return new_file_id
 
 
 class TTLCache:
@@ -268,10 +279,13 @@ class ByteStreamer:
                     location = await self.get_location(file_id)
                     media_session = await self.generate_media_session(client, file_id)
                     remaining_parts = part_count - current_part + 1
+                    # Preserve the original cut only if nothing was sent yet;
+                    # otherwise offset already points at the next full part.
+                    retry_first_cut = first_part_cut if current_part == 1 else 0
                     if remaining_parts > 0:
                         async for chunk in self.yield_file(
                             file_id, chat_id, message_id,
-                            offset, 0, last_part_cut,
+                            offset, retry_first_cut, last_part_cut,
                             remaining_parts, chunk_size
                         ):
                             yield chunk
@@ -288,13 +302,9 @@ class ByteStreamer:
             logger.warning("FileMigrate to DC %s for %s/%s", target_dc, chat_id, message_id)
             for attempt in range(MAX_MIGRATE_RETRIES):
                 try:
-                    if target_dc in client.media_sessions:
-                        old_session = client.media_sessions.pop(target_dc)
-                        try:
-                            await old_session.stop()
-                        except Exception:
-                            pass
-
+                    # Point the FileId at the DC that actually owns the file so a
+                    # session for the target DC is used/created.
+                    file_id = _file_id_for_dc(file_id, target_dc)
                     media_session = await self.generate_media_session(client, file_id)
                     location = await self.get_location(file_id)
                     r = await media_session.send(
@@ -325,10 +335,11 @@ class ByteStreamer:
             logger.warning("FloodWait during file yield: %s", e.value)
             await asyncio.sleep(e.value)
             remaining_parts = part_count - current_part + 1
+            retry_first_cut = first_part_cut if current_part == 1 else 0
             if remaining_parts > 0:
                 async for chunk in self.yield_file(
                     file_id, chat_id, message_id,
-                    offset, 0, last_part_cut,
+                    offset, retry_first_cut, last_part_cut,
                     remaining_parts, chunk_size
                 ):
                     yield chunk

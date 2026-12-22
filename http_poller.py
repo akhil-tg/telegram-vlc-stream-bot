@@ -3,6 +3,7 @@ HTTP Bot API Poller - Fallback for when MTProto update delivery fails.
 Uses Telegram's HTTP Bot API getUpdates endpoint to receive updates.
 """
 import asyncio
+import html
 import logging
 import json
 import os
@@ -14,6 +15,12 @@ from typing import Optional, Any
 import httpx
 
 from config import Config
+from stream_links import make_stream_url
+
+
+def _esc(value) -> str:
+    """Escape a dynamic value for Telegram HTML parse mode."""
+    return html.escape(str(value), quote=False)
 
 logger = logging.getLogger(__name__)
 
@@ -91,10 +98,11 @@ def format_duration(seconds: int) -> str:
 
 
 def md_to_html(text: str) -> str:
-    """Convert **bold** to <b>, *italic* to <i>, and __underline__ to <u>."""
+    """Convert **bold** to <b>, *italic* to <i>, __underline__ to <u>, `code` to <code>."""
     text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
     text = re.sub(r'\*(.+?)\*', r'<i>\1</i>', text)
     text = re.sub(r'__(.+?)__', r'<u>\1</u>', text)
+    text = re.sub(r'`([^`]+)`', r'<code>\1</code>', text)
     return text
 
 
@@ -204,9 +212,9 @@ class HTTPPoller:
                 try:
                     log_text = (
                         "#NEW_USER\n\n"
-                        f"User: [{first_name}](tg://user?id={user_id})\n"
+                        f"User: [{_esc(first_name)}](tg://user?id={user_id})\n"
                         f"ID: `{user_id}`\n"
-                        f"Username: @{user.get('username', 'None')}"
+                        f"Username: @{_esc(user.get('username', 'None'))}"
                     )
                     await self.send_message(Config.LOG_CHANNEL, log_text)
                 except Exception:
@@ -221,7 +229,7 @@ class HTTPPoller:
         ])
         welcome_text = (
             "🎬 VLC Stream Bot\n\n"
-            f"👋 Hey <b>{first_name}</b>!\n\n"
+            f"👋 Hey <b>{_esc(first_name)}</b>!\n\n"
             "Stream Telegram files instantly 🚀\n"
             "No downloads • Fast • Secure\n\n"
             "Quick Start:\n"
@@ -342,17 +350,17 @@ class HTTPPoller:
             try:
                 log_text = (
                     "#NEW_FILE_REQUEST\n\n"
-                    f"User: [{user.get('first_name', 'Unknown')}](tg://user?id={user_id})\n"
+                    f"User: [{_esc(user.get('first_name', 'Unknown'))}](tg://user?id={user_id})\n"
                     f"ID: `{user_id}`\n"
-                    f"File Name: `{file_info.get('file_name', 'Unknown')}`\n"
+                    f"File Name: `{_esc(file_info.get('file_name', 'Unknown'))}`\n"
                     f"File Size: {format_file_size(file_info.get('file_size', 0))}\n"
-                    f"Mime Type: `{file_info.get('mime_type', 'Unknown')}`"
+                    f"Mime Type: `{_esc(file_info.get('mime_type', 'Unknown'))}`"
                 )
                 await self.send_message(Config.LOG_CHANNEL, log_text)
             except Exception:
                 pass
 
-        stream_link = f"{Config.URL}/stream/{chat_id}/{message_id}"
+        stream_link = make_stream_url(chat_id, message_id)
         file_name = file_info.get("file_name", "Unknown")
         file_size = file_info.get("file_size", 0)
         duration = file_info.get("duration", 0)
@@ -373,7 +381,7 @@ class HTTPPoller:
 
         msg_text = (
             f"⚡ STREAM READY ⚡\n\n"
-            f"{file_type_emoji} {file_name}\n\n"
+            f"{file_type_emoji} {_esc(file_name)}\n\n"
             f"📊 Size: {format_file_size(file_size)}"
         )
         if duration > 0:
@@ -483,6 +491,13 @@ class HTTPPoller:
             pass
 
         total_messages = last_msg_id - first_msg_id + 1
+        if total_messages > Config.MAX_BATCH_MESSAGES:
+            if sts_msg_id:
+                await self.edit_message_text(
+                    sts_chat_id, sts_msg_id,
+                    f"❌ Range too large!\n\nMaximum {Config.MAX_BATCH_MESSAGES} messages per batch request."
+                )
+            return
         links_generated = []
 
         if self.client and self.client.is_connected:
@@ -494,7 +509,7 @@ class HTTPPoller:
                             media = getattr(msg, msg.media.value)
                             file_name = getattr(media, "file_name", "Unknown")
                             file_size = getattr(media, "file_size", 0)
-                            stream_link = f"{Config.URL}/stream/{first_chat_id}/{msg_id}"
+                            stream_link = make_stream_url(first_chat_id, msg_id)
                             links_generated.append({
                                 "message_id": msg_id,
                                 "file_name": file_name,
@@ -528,7 +543,7 @@ class HTTPPoller:
             result_text += f"Total Files: {len(links_generated)}\n\n"
             for idx, ld in enumerate(links_generated, 1):
                 result_text += (
-                    f"{idx}. {ld['file_name']}\n"
+                    f"{idx}. {_esc(ld['file_name'])}\n"
                     f"   Size: {format_file_size(ld['file_size'])}\n"
                     f"   Link: `{ld['stream_link']}`\n\n"
                 )
@@ -601,7 +616,7 @@ class HTTPPoller:
         if data.startswith("copy_"):
             try:
                 _, chat_id_str, msg_id_str = data.split("_")
-                stream_link = f"{Config.URL}/stream/{chat_id_str}/{msg_id_str}"
+                stream_link = make_stream_url(int(chat_id_str), int(msg_id_str))
                 await self.answer_callback_query(cq_id, "🔗 Link generated!")
                 await self.send_message(chat_id,
                     f"Here is your stream link:\n\n`{stream_link}`",
@@ -720,7 +735,7 @@ class HTTPPoller:
         ])
         welcome_text = (
             "🎬 VLC Stream Bot\n\n"
-            f"👋 Hey <b>{first_name}</b>!\n\n"
+            f"👋 Hey <b>{_esc(first_name)}</b>!\n\n"
             "Stream Telegram files instantly 🚀\n"
             "No downloads • Fast • Secure\n\n"
             "Quick Start:\n"
@@ -985,8 +1000,8 @@ class HTTPPoller:
         if self.client and self.client.is_connected:
             try:
                 user_obj = await self.client.get_users(target_user_id)
-                name = f"{user_obj.first_name} {user_obj.last_name or ''}"
-                username = f"@{user_obj.username}" if user_obj.username else "@None"
+                name = _esc(f"{user_obj.first_name} {user_obj.last_name or ''}")
+                username = _esc(f"@{user_obj.username}" if user_obj.username else "@None")
                 is_bot = user_obj.is_bot
                 lang = (getattr(user_obj, "language_code", None) or "N/A").upper()
                 premium = "Yes" if getattr(user_obj, "is_premium", False) else "No"
@@ -1020,10 +1035,15 @@ class HTTPPoller:
         ])
 
         try:
-            await self.edit_message_text(chat_id, message_id, user_info, buttons)
-            await self.answer_callback_query(cq_id, "✅ User details refreshed!")
+            if message_id is None:
+                await self.send_message(chat_id, user_info, reply_markup=buttons)
+            else:
+                await self.edit_message_text(chat_id, message_id, user_info, buttons)
+            if cq_id:
+                await self.answer_callback_query(cq_id, "✅ User details refreshed!")
         except Exception as e:
-            await self.answer_callback_query(cq_id, f"❌ Error: {str(e)}", show_alert=True)
+            if cq_id:
+                await self.answer_callback_query(cq_id, f"❌ Error: {str(e)}", show_alert=True)
 
     # ─── Handler: Admin text input ───
     async def handle_admin_input(self, update: dict):
@@ -1057,7 +1077,7 @@ class HTTPPoller:
             broadcast_state.pop(user_id, None)
             try:
                 search_id = int(message.get("text", "").strip())
-                await self._show_user_info(chat_id, message.get("message_id"), search_id, None)
+                await self._show_user_info(chat_id, None, search_id, None)
             except ValueError:
                 await self.send_message(chat_id,
                     "❌ Invalid User ID\n\nPlease send a valid numeric User ID.\n\nExample: `123456789`",
@@ -1100,7 +1120,8 @@ class HTTPPoller:
         self.running = True
         self.http = httpx.AsyncClient(timeout=60)
 
-        await self._api("deleteWebhook", {"drop_pending_updates": True})
+        # Keep pending updates so messages sent while the service slept are not lost.
+        await self._api("deleteWebhook", {"drop_pending_updates": False})
         logger.info("HTTP Poller: Webhook deleted, starting poll loop")
 
         while self.running:
@@ -1144,7 +1165,9 @@ class HTTPPoller:
                 text = message.get("text", "") or ""
                 chat_type = message.get("chat", {}).get("type", "")
 
-                if is_admin(user_id) and _get_state(user_id):
+                # Admin state input applies only to non-command messages so
+                # /cancel and other commands are never swallowed.
+                if is_admin(user_id) and _get_state(user_id) and not text.startswith("/"):
                     await self.handle_admin_input(update)
                     return
 

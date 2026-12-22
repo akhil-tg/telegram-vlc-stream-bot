@@ -16,6 +16,8 @@ services:
       - name: DATABASE_URL
       - name: ADMINS
       - name: LOG_CHANNEL
+      - name: UPDATE_MODE
+      - name: STREAM_SECRET
     health_checks:
       - http:
           port: 8080

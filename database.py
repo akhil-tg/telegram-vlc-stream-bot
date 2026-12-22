@@ -1,3 +1,4 @@
+import time
 import motor.motor_asyncio
 from config import Config
 import logging
@@ -5,7 +6,11 @@ import logging
 logger = logging.getLogger(__name__)
 
 class Database:
+    _RETRY_INTERVAL = 30.0  # seconds between connection retries after a failure
+
     def __init__(self, uri, database_name):
+        self._last_failed = 0.0
+        self._index_ensured = False
         try:
             self._client = motor.motor_asyncio.AsyncIOMotorClient(
                 uri,
@@ -27,22 +32,36 @@ class Database:
             self._connection_checked = True
 
     async def _check_connection(self):
-        """Check connection status once and cache result"""
-        if self._connection_checked:
-            return self.connected
-        
+        """Verify the connection once, then retry periodically if it failed."""
+        if self._connection_checked and self.connected:
+            return True
+        now = time.monotonic()
+        if self._connection_checked and not self.connected and now - self._last_failed < self._RETRY_INTERVAL:
+            return False
+
         try:
             # Quick ping to verify connection
             await self._client.admin.command('ping')
             self.connected = True
             self._connection_checked = True
             logger.info("MongoDB connection verified")
+            await self._ensure_indexes()
         except Exception as e:
-            logger.warning(f"MongoDB not available: {e}")
+            self._last_failed = now
             self.connected = False
             self._connection_checked = True
-        
+            logger.warning(f"MongoDB not available: {e}")
+
         return self.connected
+
+    async def _ensure_indexes(self):
+        if self._index_ensured:
+            return
+        try:
+            await self.col.create_index('id', unique=True)
+            self._index_ensured = True
+        except Exception as e:
+            logger.warning("Could not ensure unique index on users.id: %s", e)
 
     def new_user(self, id, user_data=None):
         from datetime import datetime

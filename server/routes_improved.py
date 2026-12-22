@@ -8,38 +8,77 @@ import logging
 import asyncio
 import mimetypes
 from collections import OrderedDict
+from urllib.parse import quote
 from fastapi import APIRouter, Request, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from bot_client import bot
 from server.byte_streamer import ByteStreamer
+from stream_links import TOKEN_PARAM, verify_stream_token
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-_RANGE_RE = re.compile(r"bytes=(\d+)-(\d*)")
+_RANGE_RE = re.compile(r"(\d*)-(\d*)")
+_SUFFIX_RANGE_RE = re.compile(r"-(\d+)")
 
 
 class RateLimiter:
-    """Simple in-memory per-IP rate limiter."""
+    """In-memory per-IP rate limiter with bounded key storage."""
 
-    def __init__(self, max_requests: int = 30, window_seconds: int = 60):
+    def __init__(self, max_requests: int = 30, window_seconds: int = 60, max_keys: int = 10000):
         self._max = max_requests
         self._window = window_seconds
+        self._max_keys = max_keys
         self._hits: OrderedDict[str, list] = OrderedDict()
 
     def is_allowed(self, key: str) -> bool:
         now = time.monotonic()
-        if key not in self._hits:
-            self._hits[key] = []
-        # Prune old timestamps
-        self._hits[key] = [t for t in self._hits[key] if now - t < self._window]
-        if not self._hits[key]:
-            self._hits.pop(key, None)
-            return True
-        if len(self._hits[key]) >= self._max:
+        hits = [t for t in self._hits.get(key, []) if now - t < self._window]
+        if len(hits) >= self._max:
+            self._hits[key] = hits
+            self._hits.move_to_end(key)
             return False
-        self._hits[key].append(now)
+        hits.append(now)
+        self._hits[key] = hits
+        self._hits.move_to_end(key)
+        # Drop oldest entries if the map grows too large
+        while len(self._hits) > self._max_keys:
+            self._hits.popitem(last=False)
         return True
+
+
+def _ascii_filename(name: str) -> str:
+    """Safe ASCII fallback for Content-Disposition."""
+    cleaned = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name)
+    return cleaned.strip() or "file"
+
+
+def _content_disposition(file_name: str) -> str:
+    """Build an RFC 6266/5987 compliant header that survives non-ASCII names."""
+    fallback = _ascii_filename(file_name)
+    encoded = quote(file_name, safe="")
+    return f"inline; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+
+
+def _parse_range(range_header: str, file_size: int):
+    """Return (start, end) for a single byte range, or None if unparseable."""
+    if not range_header or not range_header.startswith("bytes="):
+        return None
+    value = range_header[len("bytes="):].split(",", 1)[0].strip()
+    suffix = _SUFFIX_RANGE_RE.fullmatch(value)
+    if suffix:
+        length = int(suffix.group(1))
+        if length <= 0:
+            return None
+        start = max(file_size - length, 0)
+        return start, file_size - 1
+    match = _RANGE_RE.fullmatch(value)
+    if not match or not match.group(1):
+        return None
+    start = int(match.group(1))
+    end = int(match.group(2)) if match.group(2) else file_size - 1
+    end = min(end, file_size - 1)
+    return start, end
 
 
 class MetadataCache:
@@ -88,7 +127,7 @@ async def shutdown_streamer():
         byte_streamer = None
 
 
-@router.get("/stream/{chat_id}/{message_id}")
+@router.api_route("/stream/{chat_id}/{message_id}", methods=["GET", "HEAD"])
 async def stream_media(chat_id: int, message_id: int, request: Request):
     """
     Stream media files from Telegram with Range request support.
@@ -96,14 +135,19 @@ async def stream_media(chat_id: int, message_id: int, request: Request):
     """
     logger.debug("Stream request: Chat %s, Message %s", chat_id, message_id)
 
-    if not bot.is_connected:
-        logger.warning("Bot not connected. Status: %s", bot.boot_status)
-        raise HTTPException(status_code=503, detail="Bot is not connected. Please wait for startup.")
-
     # Rate limit per IP
     client_ip = request.client.host if request.client else "unknown"
     if not rate_limiter.is_allowed(client_ip):
         raise HTTPException(status_code=429, detail="Rate limit exceeded. Try again later.")
+
+    # Require a valid signed token so stream URLs cannot be guessed/enumerated
+    token = request.query_params.get(TOKEN_PARAM, "")
+    if not verify_stream_token(chat_id, message_id, token):
+        raise HTTPException(status_code=403, detail="Invalid or expired stream link")
+
+    if not bot.is_connected:
+        logger.warning("Bot not connected. Status: %s", bot.boot_status)
+        raise HTTPException(status_code=503, detail="Bot is not connected. Please wait for startup.")
 
     # Always fetch message to get a fresh file_reference
     try:
@@ -116,9 +160,12 @@ async def stream_media(chat_id: int, message_id: int, request: Request):
         raise HTTPException(status_code=404, detail="No media found in message")
 
     media = getattr(msg, msg.media.value)
-    file_size = media.file_size
-    mime_type = getattr(media, "mime_type", "application/octet-stream")
-    file_name = getattr(media, "file_name", "video.mp4")
+    file_size = getattr(media, "file_size", None)
+    if not file_size:
+        raise HTTPException(status_code=404, detail="Media has no downloadable file")
+    is_photo = msg.media.value == "photo"
+    mime_type = getattr(media, "mime_type", None) or ("image/jpeg" if is_photo else "application/octet-stream")
+    file_name = getattr(media, "file_name", None) or ("photo.jpg" if is_photo else "file.bin")
 
     if mime_type == "application/octet-stream" and file_name:
         guessed_type, _ = mimetypes.guess_type(file_name)
@@ -129,27 +176,21 @@ async def stream_media(chat_id: int, message_id: int, request: Request):
     streamer = byte_streamer or init_streamer(bot)
     file_id_obj = streamer.get_file_properties_from_media(media)
 
-    # Parse Range header
+    # Parse Range header (supports "bytes=a-b", "bytes=a-", "bytes=-n")
     range_header = request.headers.get("range")
-    start = 0
-    end = file_size - 1
-
-    if range_header:
-        try:
-            range_match = _RANGE_RE.search(range_header)
-            if range_match:
-                start = int(range_match.group(1))
-                if range_match.group(2):
-                    end = int(range_match.group(2))
-        except Exception as e:
-            logger.warning("Failed to parse range header: %s", e)
-
-    # Validate range
-    if start >= file_size or start < 0 or end >= file_size or end < start:
-        return Response(
-            status_code=416,
-            headers={"Content-Range": f"bytes */{file_size}"}
-        )
+    parsed_range = _parse_range(range_header, file_size) if range_header else None
+    if range_header and parsed_range is None:
+        logger.warning("Ignoring unsupported/invalid Range header: %r", range_header)
+        range_header = None
+    if parsed_range is not None:
+        start, end = parsed_range
+        if start >= file_size or start < 0 or end < start:
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{file_size}"}
+            )
+    else:
+        start, end = 0, file_size - 1
 
     # Calculate chunk parameters (aligned to 4096 bytes for Telegram)
     chunk_size = 1024 * 1024  # 1 MB chunks
@@ -161,11 +202,24 @@ async def stream_media(chat_id: int, message_id: int, request: Request):
 
     part_count = math.ceil((until_bytes + 1) / chunk_size) - math.floor(offset / chunk_size)
     req_length = until_bytes - start + 1
+    is_partial = parsed_range is not None
 
     logger.debug(
         "Range: %s-%s/%s, Offset: %s, Parts: %s, First cut: %s, Last cut: %s",
         start, until_bytes, file_size, offset, part_count, first_part_cut, last_part_cut
     )
+
+    headers = {
+        "Content-Type": mime_type,
+        "Content-Length": str(req_length),
+        "Content-Disposition": _content_disposition(file_name),
+        "Accept-Ranges": "bytes",
+    }
+    if is_partial:
+        headers["Content-Range"] = f"bytes {start}-{until_bytes}/{file_size}"
+
+    if request.method == "HEAD":
+        return Response(status_code=206 if is_partial else 200, headers=headers)
 
     # Track active streams for graceful shutdown
     import main
@@ -192,18 +246,9 @@ async def stream_media(chat_id: int, message_id: int, request: Request):
             if main.active_streams <= 0:
                 shutdown_event.set()
 
-    headers = {
-        "Content-Type": mime_type,
-        "Content-Length": str(req_length),
-        "Content-Disposition": f'inline; filename="{file_name}"',
-        "Accept-Ranges": "bytes",
-    }
-    if range_header:
-        headers["Content-Range"] = f"bytes {start}-{until_bytes}/{file_size}"
-
     return StreamingResponse(
         stream_generator(),
-        status_code=206 if range_header else 200,
+        status_code=206 if is_partial else 200,
         headers=headers,
         media_type=mime_type
     )

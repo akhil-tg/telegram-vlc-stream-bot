@@ -22,7 +22,9 @@ class Bot(Client):
             api_id=Config.API_ID,
             api_hash=Config.API_HASH,
             bot_token=Config.BOT_TOKEN,
-            plugins=dict(root="plugins"),
+            # In "botapi" mode the HTTP poller owns all update handling, so
+            # Pyrogram must not load plugins or updates get processed twice.
+            plugins=dict(root="plugins") if Config.UPDATE_MODE != "botapi" else None,
             workdir=SESSION_DIR,
         )
         self.boot_status = "Starting..."

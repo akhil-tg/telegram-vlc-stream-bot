@@ -1,0 +1,40 @@
+name: Keep Koyeb bot awake
+
+on:
+  schedule:
+    # Every 5 minutes (GitHub minimum for scheduled workflows; runs may be delayed).
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping health endpoint
+        env:
+          BOT_URL: ${{ vars.BOT_URL }}
+        run: |
+          if [ -z "$BOT_URL" ]; then
+            echo "::error::Repository variable BOT_URL is not set (e.g. https://your-app.koyeb.app)"
+            exit 1
+          fi
+          url="${BOT_URL%/}/health"
+          for attempt in 1 2 3; do
+            echo "Attempt $attempt: GET $url"
+            if curl -fsS --max-time 60 "$url"; then
+              echo
+              echo "Bot instance is awake."
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 15s..."
+            sleep 15
+          done
+          echo "::error::Health check failed after 3 attempts"
+          exit 1
