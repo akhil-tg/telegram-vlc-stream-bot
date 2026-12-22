@@ -64,8 +64,24 @@ def _kind_and_icon(mime_type: str):
     return "📄", "Document"
 
 
-def _detail_lines(file_info: dict, message_id, origin: str):
-    file_name = file_info.get("file_name", "Unknown") or "Unknown"
+def truncate_filename(name: str, max_len: int = 48) -> str:
+    """Middle-ellipsis truncation that keeps the file extension."""
+    name = str(name or "Unknown")
+    if len(name) <= max_len:
+        return name
+    dot = name.rfind(".")
+    ext = name[dot:] if dot > 0 and 1 < len(name) - dot <= 10 else ""
+    stem = name[:dot] if ext else name
+    keep = max_len - len(ext) - 1
+    if keep < 4:
+        return name[:max_len - 1] + "…"
+    head = (keep + 1) // 2
+    tail = keep - head
+    return stem[:head] + "…" + (stem[-tail:] if tail else "") + ext
+
+
+def _card_parts(file_info: dict, message_id, origin: str):
+    file_name = truncate_filename(file_info.get("file_name", "Unknown") or "Unknown")
     file_size = file_info.get("file_size", 0) or 0
     duration = file_info.get("duration", 0) or 0
     mime_type = file_info.get("mime_type", "Unknown") or "Unknown"
@@ -80,64 +96,64 @@ def _detail_lines(file_info: dict, message_id, origin: str):
     if len(ext) > 6:
         ext = "BIN"
 
-    lines = [f"📁 {kind} · {ext}  •  📊 {esc(format_file_size(file_size))}"]
-    meta = []
+    meta_parts = [kind, ext, f"📊 {format_file_size(file_size)}"]
     if duration > 0:
-        meta.append(f"⏱ {format_duration(duration)}")
+        meta_parts.append(f"⏱ {format_duration(duration)}")
+    meta_line = " · ".join(meta_parts)
+
+    details = []
+    res = ""
     if width and height:
         res = f"{width}×{height}"
         if fps:
             res += f" @ {fps:g} fps"
-        meta.append(f"🎞 {res}")
-    if meta:
-        lines.append("  •  ".join(meta))
-    if title or performer:
-        track = " — ".join(v for v in (title, performer) if v)
-        lines.append(f"🎧 {esc(track)}")
-    lines.append(f"🧩 {esc(mime_type)}")
-    lines.append(f"📡 {esc(origin)}  •  🆔 #{message_id}")
-    return file_name, icon, lines
+    track = " — ".join(v for v in (title, performer) if v)
+    if res and track:
+        details.append(f"{res} · 🎧 {track}")
+    elif res:
+        details.append(res)
+    elif track:
+        details.append(f"🎧 {track}")
+    details.append(mime_type)
+    details.append(f"{origin} · #{message_id}")
+
+    return file_name, icon, meta_line, details
 
 
 def build_stream_card_html(file_info: dict, stream_link: str, message_id, origin: str = "Direct upload") -> str:
-    file_name, icon, details = _detail_lines(file_info, message_id, origin)
+    file_name, icon, meta_line, details = _card_parts(file_info, message_id, origin)
     ttl_text = format_ttl(Config.STREAM_URL_TTL)
     lines = [
-        "⚡ <b>STREAM READY</b>",
-        "",
         f"{icon} <b>{esc(file_name)}</b>",
+        f"<i>{esc(meta_line)}</i>",
         "",
-        "<blockquote>" + "\n".join(details) + "</blockquote>",
+        "<blockquote>" + "\n".join(esc(d) for d in details) + "</blockquote>",
         "",
-        "🔗 <b>Stream Link</b> · <i>tap to copy</i>",
+        "🔗 Tap link to copy",
         f"<code>{esc(stream_link)}</code>",
         "",
-        f"🔐 Signed link  •  ⏳ Valid {ttl_text}",
-        "▸ Tap ▶️ to stream or 📋 to copy link.",
-        "⚠️ <i>Allow 10–15s for initial buffering.</i>",
+        f"🔐 Signed · ⏳ Valid {ttl_text}",
     ]
     return "\n".join(lines)
 
 
 def build_stream_card_markdown(file_info: dict, stream_link: str, message_id, origin: str = "Direct upload") -> str:
     """Fallback card for Pyrogram Markdown (no blockquote / HTML)."""
-    file_name, icon, details = _detail_lines(file_info, message_id, origin)
-    safe_details = [d.replace("**", "").replace("`", "") for d in details]
+    file_name, icon, meta_line, details = _card_parts(file_info, message_id, origin)
     ttl_text = format_ttl(Config.STREAM_URL_TTL)
+    safe_name = file_name.replace("*", "").replace("`", "").replace("_", " ")
+    safe_details = [d.replace("**", "").replace("`", "").replace("*", "") for d in details]
+    safe_meta = meta_line.replace("*", "").replace("_", " ").replace("`", "")
     lines = [
-        "⚡ **STREAM READY**",
+        f"{icon} **{safe_name}**",
+        f"_{safe_meta}_",
         "",
-        f"{icon} **{file_name.replace('*', '').replace('`', '')}**",
+        *[f"┃ {d}" for d in safe_details],
         "",
-        "━━━━━━━━━━━━━━━━━━━━",
-        *safe_details,
-        "━━━━━━━━━━━━━━━━━━━━",
-        "",
+        "🔗 Tap link to copy",
         f"`{stream_link}`",
         "",
-        f"🔐 Signed link  •  ⏳ Valid {ttl_text}",
-        "▸ Tap ▶️ to stream or 📋 to copy link.",
-        "⚠️ _Allow 10–15s for initial buffering._",
+        f"🔐 Signed · ⏳ Valid {ttl_text}",
     ]
     return "\n".join(lines)
 
