@@ -89,6 +89,8 @@ graph LR
 
 ## 🛠️ Deployment
 
+**Live instance:** https://continuing-malva-ytcreatorstudio2001-981deb3d.koyeb.app
+
 ### 🚀 One-Click Deploy (Koyeb)
 
 <div align="center">
