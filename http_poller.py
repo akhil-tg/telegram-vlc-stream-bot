@@ -361,41 +361,87 @@ class HTTPPoller:
                 pass
 
         stream_link = make_stream_url(chat_id, message_id)
-        file_name = file_info.get("file_name", "Unknown")
-        file_size = file_info.get("file_size", 0)
-        duration = file_info.get("duration", 0)
-        mime_type = file_info.get("mime_type", "Unknown")
-
-        file_type_emoji = "📄"
-        if "video" in mime_type.lower():
-            file_type_emoji = "🎬"
-        elif "audio" in mime_type.lower():
-            file_type_emoji = "🎵"
-        elif "image" in mime_type.lower():
-            file_type_emoji = "🖼️"
 
         buttons = self._inline_keyboard([
             [{"text": "▶️ Stream Now", "url": stream_link}, {"text": "📥 Download", "url": stream_link}],
             [{"text": "📋 Copy Link", "callback_data": f"copy_{chat_id}_{message_id}"}],
         ])
 
-        msg_text = (
-            f"⚡ STREAM READY ⚡\n\n"
-            f"{file_type_emoji} {_esc(file_name)}\n\n"
-            f"📊 Size: {format_file_size(file_size)}"
-        )
-        if duration > 0:
-            msg_text += f"  |  ⏳ {format_duration(duration)}"
-        msg_text += (
-            f"\n\n🔗 YOUR LINK\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"{stream_link}\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"⚠️ Note: Allow 10-15s for buffer\n\n"
-            f"🚀 ENJOY WATCHING 🚀"
-        )
-
+        msg_text = self._build_stream_card(file_info, stream_link, message, chat_id, message_id)
         await self.send_message(chat_id, msg_text, reply_markup=buttons)
+
+    @staticmethod
+    def _build_stream_card(file_info: dict, stream_link: str, message: dict, chat_id, message_id) -> str:
+        """Build the stream-ready card (Telegram HTML)."""
+        file_name = file_info.get("file_name", "Unknown") or "Unknown"
+        file_size = file_info.get("file_size", 0) or 0
+        duration = file_info.get("duration", 0) or 0
+        mime_type = file_info.get("mime_type", "Unknown") or "Unknown"
+        width = file_info.get("width", 0) or 0
+        height = file_info.get("height", 0) or 0
+        fps = file_info.get("fps", 0) or 0
+        title = file_info.get("title", "")
+        performer = file_info.get("performer", "")
+
+        mime = mime_type.lower()
+        icon, kind = "📄", "Document"
+        if "video" in mime:
+            icon, kind = "🎬", "Video"
+        elif "audio" in mime:
+            icon, kind = "🎵", "Audio"
+        elif "image" in mime:
+            icon, kind = "🖼️", "Image"
+        ext = os.path.splitext(file_name)[1].lstrip(".").upper() or "BIN"
+        origin = "Forwarded" if (message.get("forward_date") or message.get("forward_origin")) else "Direct upload"
+
+        ttl = Config.STREAM_URL_TTL
+        if ttl % 86400 == 0:
+            ttl_text = f"{ttl // 86400}d"
+        elif ttl % 3600 == 0:
+            ttl_text = f"{ttl // 3600}h"
+        elif ttl % 60 == 0:
+            ttl_text = f"{ttl // 60}m"
+        else:
+            ttl_text = f"{ttl}s"
+
+        lines = [
+            "╭──────────────────────────────╮",
+            "│   ⚡  S T R E A M   R E A D Y  │",
+            "╰──────────────────────────────╯",
+            "",
+            f"{icon}  <code>{_esc(file_name)}</code>",
+            "",
+            "┌─ 📦  MEDIA PAYLOAD ───────────",
+            f"│ 📁 Type     »  {kind} · {ext}",
+            f"│ 📊 Size     »  {format_file_size(file_size)} ({file_size:,} bytes)",
+        ]
+        if duration > 0:
+            lines.append(f"│ ⏱ Duration  »  {format_duration(duration)}")
+        if width and height:
+            res = f"{width}×{height}"
+            if fps:
+                res += f" · {fps:g} fps"
+            lines.append(f"│ 🎞 Video    »  {res}")
+        if title or performer:
+            track = " — ".join(v for v in (title, performer) if v)
+            lines.append(f"│ 🎧 Track    »  <code>{_esc(track)}</code>")
+        lines += [
+            f"│ 🧩 MIME     »  <code>{_esc(mime_type)}</code>",
+            f"│ 🆔 Message  »  #{message_id}",
+            f"│ 📡 Origin   »  {origin}",
+            "└──────────────────────────────",
+            "",
+            "┌─ 🔗  STREAM ENDPOINT ─────────",
+            f"│  URL     »  {_esc(stream_link)}",
+            "│  Mode    »  HTTP Range · MTProto",
+            "│  Auth    »  HMAC-SHA256 signed",
+            f"│  Expiry  »  {ttl_text}",
+            "└──────────────────────────────",
+            "",
+            "▸ Tap ▶️ to stream, 📥 to download, 📋 to copy link.",
+            "⚠️ <i>Allow 10–15s for initial buffering.</i>",
+        ]
+        return "\n".join(lines)
 
     def _get_file_info(self, message: dict) -> dict:
         """Extract file info from a Telegram message dict."""
@@ -409,10 +455,15 @@ class HTTPPoller:
                     else:
                         continue
                 return {
-                    "file_name": media.get("file_name", "Unknown"),
+                    "file_name": media.get("file_name") or ("photo.jpg" if media_type == "photo" else "Unknown"),
                     "file_size": media.get("file_size", 0),
-                    "mime_type": media.get("mime_type", "Unknown"),
+                    "mime_type": media.get("mime_type") or ("image/jpeg" if media_type == "photo" else "Unknown"),
                     "duration": media.get("duration", 0),
+                    "width": media.get("width", 0),
+                    "height": media.get("height", 0),
+                    "fps": media.get("frame_rate", 0) or media.get("fps", 0) or 0,
+                    "title": media.get("title", ""),
+                    "performer": media.get("performer", ""),
                 }
         return {}
 

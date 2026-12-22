@@ -27,14 +27,105 @@ def get_file_info(media_msg: Message) -> dict:
     if not media_msg or not media_msg.media:
         return {}
     
-    media = getattr(media_msg, media_msg.media.value)
+    media_kind = media_msg.media.value
+    media = getattr(media_msg, media_kind)
+    is_photo = media_kind == "photo"
     
     return {
-        "file_name": getattr(media, "file_name", "Unknown"),
+        "file_name": getattr(media, "file_name", None) or ("photo.jpg" if is_photo else "Unknown"),
         "file_size": getattr(media, "file_size", 0),
-        "mime_type": getattr(media, "mime_type", "Unknown"),
+        "mime_type": getattr(media, "mime_type", None) or ("image/jpeg" if is_photo else "Unknown"),
         "duration": getattr(media, "duration", 0) if hasattr(media, "duration") else 0,
+        "width": getattr(media, "width", 0) or 0,
+        "height": getattr(media, "height", 0) or 0,
+        "fps": getattr(media, "fps", 0) or 0,
+        "title": getattr(media, "title", None) or "",
+        "performer": getattr(media, "performer", None) or "",
     }
+
+
+def _md_code(value) -> str:
+    """Make a value safe for inline Markdown code."""
+    return str(value).replace("`", "'").replace("\n", " ").strip()
+
+
+def format_ttl(seconds: int) -> str:
+    """Format a link TTL (seconds) compactly."""
+    if seconds % 86400 == 0:
+        return f"{seconds // 86400}d"
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600}h"
+    if seconds % 60 == 0:
+        return f"{seconds // 60}m"
+    return f"{seconds}s"
+
+
+def stream_kind_icon(mime_type: str) -> str:
+    mime = (mime_type or "").lower()
+    if "video" in mime:
+        return "🎬"
+    if "audio" in mime:
+        return "🎵"
+    if "image" in mime:
+        return "🖼️"
+    return "📄"
+
+
+def build_stream_card(file_info: dict, stream_link: str, media_msg: Message) -> str:
+    """Build the stream-ready reply card (Pyrogram Markdown)."""
+    file_name = file_info.get("file_name", "Unknown") or "Unknown"
+    file_size = file_info.get("file_size", 0) or 0
+    duration = file_info.get("duration", 0) or 0
+    mime_type = file_info.get("mime_type", "Unknown") or "Unknown"
+    width = file_info.get("width", 0) or 0
+    height = file_info.get("height", 0) or 0
+    fps = file_info.get("fps", 0) or 0
+    title = file_info.get("title", "")
+    performer = file_info.get("performer", "")
+
+    icon = stream_kind_icon(mime_type)
+    kind = {"🎬": "Video", "🎵": "Audio", "🖼️": "Image", "📄": "Document"}[icon]
+    ext = os.path.splitext(file_name)[1].lstrip(".").upper() or "BIN"
+    origin = "Forwarded" if getattr(media_msg, "forward_date", None) else "Direct upload"
+
+    lines = [
+        "╭──────────────────────────────╮",
+        "│   ⚡  S T R E A M   R E A D Y  │",
+        "╰──────────────────────────────╯",
+        "",
+        f"{icon}  `{_md_code(file_name)}`",
+        "",
+        "┌─ 📦  MEDIA PAYLOAD ───────────",
+        f"│ 📁 Type     »  {kind} · {ext}",
+        f"│ 📊 Size     »  {format_file_size(file_size)} ({file_size:,} bytes)",
+    ]
+    if duration > 0:
+        lines.append(f"│ ⏱ Duration  »  {format_duration(duration)}")
+    if width and height:
+        res = f"{width}×{height}"
+        if fps:
+            res += f" · {fps:g} fps"
+        lines.append(f"│ 🎞 Video    »  {res}")
+    if title or performer:
+        track = " — ".join(v for v in (title, performer) if v)
+        lines.append(f"│ 🎧 Track    »  {_md_code(track)}")
+    lines += [
+        f"│ 🧩 MIME     »  {_md_code(mime_type)}",
+        f"│ 🆔 Message  »  #{media_msg.id}",
+        f"│ 📡 Origin   »  {origin}",
+        "└──────────────────────────────",
+        "",
+        "┌─ 🔗  STREAM ENDPOINT ─────────",
+        f"│  URL     »  `{stream_link}`",
+        "│  Mode    »  HTTP Range · MTProto",
+        "│  Auth    »  HMAC-SHA256 signed",
+        f"│  Expiry  »  {format_ttl(Config.STREAM_URL_TTL)}",
+        "└──────────────────────────────",
+        "",
+        "▸ Tap ▶️ to stream, 📥 to download, 📋 to copy link.",
+        "⚠️ _Allow 10–15s for initial buffering._",
+    ]
+    return "\n".join(lines)
 
 
 def format_file_size(size_bytes: int) -> str:
@@ -253,19 +344,6 @@ async def generate_and_send_link(reply_to: Message, media_msg: Message):
     
     # Generate stream link
     stream_link = make_stream_url(media_msg.chat.id, media_msg.id)
-    file_name = file_info.get("file_name", "Unknown")
-    file_size = file_info.get('file_size', 0)
-    duration = file_info.get("duration", 0)
-    mime_type = file_info.get("mime_type", "Unknown")
-    
-    # Determine file type emoji
-    file_type_emoji = "📄"
-    if "video" in mime_type.lower():
-        file_type_emoji = "🎬"
-    elif "audio" in mime_type.lower():
-        file_type_emoji = "🎵"
-    elif "image" in mime_type.lower():
-        file_type_emoji = "🖼️"
     
     # Create beautiful inline buttons
     buttons = [
@@ -278,24 +356,7 @@ async def generate_and_send_link(reply_to: Message, media_msg: Message):
         ]
     ]
     
-    # Colorful & Premium Design
-    message_text = (
-        f"╭━━ ⚡ **STREAM READY** ⚡ ━━╮\n\n"
-        f"🎬 **{file_name}**\n\n"
-        f"📊 **Size:** `{format_file_size(file_size)}`"
-    )
-    
-    if duration > 0:
-        message_text += f"  |  ⏳ `{format_duration(duration)}`"
-    
-    message_text += (
-        f"\n\n🔗 **YOUR LINK** _(Tap to copy)_\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"`{stream_link}`\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"⚠️ _Note: Allow 10-15s for buffer_\n\n"
-        f"╰━━ 🚀 **ENJOY WATCHING** 🚀 ━━╯"
-    )
+    message_text = build_stream_card(file_info, stream_link, media_msg)
     
     await reply_to.reply_text(
         message_text,
