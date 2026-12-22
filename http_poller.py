@@ -405,40 +405,33 @@ class HTTPPoller:
             ttl_text = f"{ttl}s"
 
         lines = [
-            "╭──────────────────────────────╮",
-            "│   ⚡  S T R E A M   R E A D Y  │",
-            "╰──────────────────────────────╯",
+            "⚡ <b>STREAM READY</b>",
             "",
-            f"{icon}  <code>{_esc(file_name)}</code>",
+            f"{icon} <code>{_esc(file_name)}</code>",
             "",
-            "┌─ 📦  MEDIA PAYLOAD ───────────",
-            f"│ 📁 Type     »  {kind} · {ext}",
-            f"│ 📊 Size     »  {format_file_size(file_size)} ({file_size:,} bytes)",
+            f"📁 {kind} · <b>{ext}</b>  •  📊 <b>{format_file_size(file_size)}</b>",
         ]
         if duration > 0:
-            lines.append(f"│ ⏱ Duration  »  {format_duration(duration)}")
+            lines[-1] += f"  •  ⏱ <b>{format_duration(duration)}</b>"
         if width and height:
             res = f"{width}×{height}"
             if fps:
-                res += f" · {fps:g} fps"
-            lines.append(f"│ 🎞 Video    »  {res}")
+                res += f" @ {fps:g} fps"
+            lines.append(f"🎞 {res}")
         if title or performer:
             track = " — ".join(v for v in (title, performer) if v)
-            lines.append(f"│ 🎧 Track    »  <code>{_esc(track)}</code>")
+            lines.append(f"🎧 <code>{_esc(track)}</code>")
         lines += [
-            f"│ 🧩 MIME     »  <code>{_esc(mime_type)}</code>",
-            f"│ 🆔 Message  »  #{message_id}",
-            f"│ 📡 Origin   »  {origin}",
-            "└──────────────────────────────",
+            f"🧩 <code>{_esc(mime_type)}</code>",
+            f"📡 {origin}  •  🆔 #{message_id}",
             "",
-            "┌─ 🔗  STREAM ENDPOINT ─────────",
-            f"│  URL     »  {_esc(stream_link)}",
-            "│  Mode    »  HTTP Range · MTProto",
-            "│  Auth    »  HMAC-SHA256 signed",
-            f"│  Expiry  »  {ttl_text}",
-            "└──────────────────────────────",
+            "━━━━━━━━━━━━━━━━━━━━",
+            "🔗 <b>Stream Link</b>",
+            _esc(stream_link),
+            "━━━━━━━━━━━━━━━━━━━━",
             "",
-            "▸ Tap ▶️ to stream, 📥 to download, 📋 to copy link.",
+            f"🔐 HMAC-signed  •  ⏳ Valid {ttl_text}",
+            "▸ Tap ▶️ Stream · 📥 Download · 📋 Copy",
             "⚠️ <i>Allow 10–15s for initial buffering.</i>",
         ]
         return "\n".join(lines)

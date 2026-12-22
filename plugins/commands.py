@@ -89,40 +89,33 @@ def build_stream_card(file_info: dict, stream_link: str, media_msg: Message) -> 
     origin = "Forwarded" if getattr(media_msg, "forward_date", None) else "Direct upload"
 
     lines = [
-        "╭──────────────────────────────╮",
-        "│   ⚡  S T R E A M   R E A D Y  │",
-        "╰──────────────────────────────╯",
+        "⚡ **STREAM READY**",
         "",
-        f"{icon}  `{_md_code(file_name)}`",
+        f"{icon} `{_md_code(file_name)}`",
         "",
-        "┌─ 📦  MEDIA PAYLOAD ───────────",
-        f"│ 📁 Type     »  {kind} · {ext}",
-        f"│ 📊 Size     »  {format_file_size(file_size)} ({file_size:,} bytes)",
+        f"📁 {kind} · **{ext}**  •  📊 **{format_file_size(file_size)}**",
     ]
     if duration > 0:
-        lines.append(f"│ ⏱ Duration  »  {format_duration(duration)}")
+        lines[-1] += f"  •  ⏱ **{format_duration(duration)}**"
     if width and height:
         res = f"{width}×{height}"
         if fps:
-            res += f" · {fps:g} fps"
-        lines.append(f"│ 🎞 Video    »  {res}")
+            res += f" @ {fps:g} fps"
+        lines.append(f"🎞 {res}")
     if title or performer:
         track = " — ".join(v for v in (title, performer) if v)
-        lines.append(f"│ 🎧 Track    »  {_md_code(track)}")
+        lines.append(f"🎧 {_md_code(track)}")
     lines += [
-        f"│ 🧩 MIME     »  {_md_code(mime_type)}",
-        f"│ 🆔 Message  »  #{media_msg.id}",
-        f"│ 📡 Origin   »  {origin}",
-        "└──────────────────────────────",
+        f"🧩 `{_md_code(mime_type)}`",
+        f"📡 {origin}  •  🆔 #{media_msg.id}",
         "",
-        "┌─ 🔗  STREAM ENDPOINT ─────────",
-        f"│  URL     »  `{stream_link}`",
-        "│  Mode    »  HTTP Range · MTProto",
-        "│  Auth    »  HMAC-SHA256 signed",
-        f"│  Expiry  »  {format_ttl(Config.STREAM_URL_TTL)}",
-        "└──────────────────────────────",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "🔗 **Stream Link**",
+        stream_link,
+        "━━━━━━━━━━━━━━━━━━━━",
         "",
-        "▸ Tap ▶️ to stream, 📥 to download, 📋 to copy link.",
+        f"🔐 HMAC-signed  •  ⏳ Valid {format_ttl(Config.STREAM_URL_TTL)}",
+        "▸ Tap ▶️ Stream · 📥 Download · 📋 Copy",
         "⚠️ _Allow 10–15s for initial buffering._",
     ]
     return "\n".join(lines)
