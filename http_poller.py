@@ -16,6 +16,11 @@ import httpx
 
 from config import Config
 from stream_links import make_stream_url
+from stream_card import (
+    build_stream_card_html,
+    build_stream_card_markdown,
+    build_stream_keyboard,
+)
 
 
 def _esc(value) -> str:
@@ -361,80 +366,27 @@ class HTTPPoller:
                 pass
 
         stream_link = make_stream_url(chat_id, message_id)
-
-        buttons = self._inline_keyboard([
-            [{"text": "▶️ Stream Now", "url": stream_link}, {"text": "📥 Download", "url": stream_link}],
-            [{"text": "📋 Copy Link", "callback_data": f"copy_{chat_id}_{message_id}"}],
-        ])
-
-        msg_text = self._build_stream_card(file_info, stream_link, message, chat_id, message_id)
-        await self.send_message(chat_id, msg_text, reply_markup=buttons)
-
-    @staticmethod
-    def _build_stream_card(file_info: dict, stream_link: str, message: dict, chat_id, message_id) -> str:
-        """Build the stream-ready card (Telegram HTML)."""
-        file_name = file_info.get("file_name", "Unknown") or "Unknown"
-        file_size = file_info.get("file_size", 0) or 0
-        duration = file_info.get("duration", 0) or 0
-        mime_type = file_info.get("mime_type", "Unknown") or "Unknown"
-        width = file_info.get("width", 0) or 0
-        height = file_info.get("height", 0) or 0
-        fps = file_info.get("fps", 0) or 0
-        title = file_info.get("title", "")
-        performer = file_info.get("performer", "")
-
-        mime = mime_type.lower()
-        icon, kind = "📄", "Document"
-        if "video" in mime:
-            icon, kind = "🎬", "Video"
-        elif "audio" in mime:
-            icon, kind = "🎵", "Audio"
-        elif "image" in mime:
-            icon, kind = "🖼️", "Image"
-        ext = os.path.splitext(file_name)[1].lstrip(".").upper() or "BIN"
         origin = "Forwarded" if (message.get("forward_date") or message.get("forward_origin")) else "Direct upload"
 
-        ttl = Config.STREAM_URL_TTL
-        if ttl % 86400 == 0:
-            ttl_text = f"{ttl // 86400}d"
-        elif ttl % 3600 == 0:
-            ttl_text = f"{ttl // 3600}h"
-        elif ttl % 60 == 0:
-            ttl_text = f"{ttl // 60}m"
-        else:
-            ttl_text = f"{ttl}s"
-
-        lines = [
-            "⚡ <b>STREAM READY</b>",
-            "",
-            f"{icon} <code>{_esc(file_name)}</code>",
-            "",
-            f"📁 {kind} · <b>{ext}</b>  •  📊 <b>{format_file_size(file_size)}</b>",
-        ]
-        if duration > 0:
-            lines[-1] += f"  •  ⏱ <b>{format_duration(duration)}</b>"
-        if width and height:
-            res = f"{width}×{height}"
-            if fps:
-                res += f" @ {fps:g} fps"
-            lines.append(f"🎞 {res}")
-        if title or performer:
-            track = " — ".join(v for v in (title, performer) if v)
-            lines.append(f"🎧 <code>{_esc(track)}</code>")
-        lines += [
-            f"🧩 <code>{_esc(mime_type)}</code>",
-            f"📡 {origin}  •  🆔 #{message_id}",
-            "",
-            "━━━━━━━━━━━━━━━━━━━━",
-            "🔗 <b>Stream Link</b>",
-            _esc(stream_link),
-            "━━━━━━━━━━━━━━━━━━━━",
-            "",
-            f"🔐 HMAC-signed  •  ⏳ Valid {ttl_text}",
-            "▸ Tap ▶️ Stream · 📥 Download · 📋 Copy",
-            "⚠️ <i>Allow 10–15s for initial buffering.</i>",
-        ]
-        return "\n".join(lines)
+        payload = {
+            "chat_id": chat_id,
+            "text": build_stream_card_html(file_info, stream_link, message_id, origin),
+            "parse_mode": "HTML",
+            "reply_markup": build_stream_keyboard(stream_link),
+            "link_preview_options": {"is_disabled": True},
+        }
+        result = await self._api("sendMessage", payload)
+        if not result.get("ok"):
+            # Fallback without one-tap copy_text
+            fallback_markup = self._inline_keyboard([
+                [{"text": "▶️ Stream Now", "url": stream_link}, {"text": "📥 Download", "url": stream_link}],
+                [{"text": "📋 Copy Link", "callback_data": f"copy_{chat_id}_{message_id}"}],
+            ])
+            await self.send_message(
+                chat_id,
+                build_stream_card_markdown(file_info, stream_link, message_id, origin),
+                reply_markup=fallback_markup,
+            )
 
     def _get_file_info(self, message: dict) -> dict:
         """Extract file info from a Telegram message dict."""

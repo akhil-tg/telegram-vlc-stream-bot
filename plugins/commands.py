@@ -15,6 +15,12 @@ from pyrogram.errors import FloodWait
 from config import Config
 from database import db
 from stream_links import make_stream_url
+from stream_card import (
+    send_stream_card,
+    build_stream_card_markdown,
+    format_file_size,
+    format_duration,
+)
 import asyncio
 
 logger = logging.getLogger(__name__)
@@ -42,111 +48,6 @@ def get_file_info(media_msg: Message) -> dict:
         "title": getattr(media, "title", None) or "",
         "performer": getattr(media, "performer", None) or "",
     }
-
-
-def _md_code(value) -> str:
-    """Make a value safe for inline Markdown code."""
-    return str(value).replace("`", "'").replace("\n", " ").strip()
-
-
-def format_ttl(seconds: int) -> str:
-    """Format a link TTL (seconds) compactly."""
-    if seconds % 86400 == 0:
-        return f"{seconds // 86400}d"
-    if seconds % 3600 == 0:
-        return f"{seconds // 3600}h"
-    if seconds % 60 == 0:
-        return f"{seconds // 60}m"
-    return f"{seconds}s"
-
-
-def stream_kind_icon(mime_type: str) -> str:
-    mime = (mime_type or "").lower()
-    if "video" in mime:
-        return "🎬"
-    if "audio" in mime:
-        return "🎵"
-    if "image" in mime:
-        return "🖼️"
-    return "📄"
-
-
-def build_stream_card(file_info: dict, stream_link: str, media_msg: Message) -> str:
-    """Build the stream-ready reply card (Pyrogram Markdown)."""
-    file_name = file_info.get("file_name", "Unknown") or "Unknown"
-    file_size = file_info.get("file_size", 0) or 0
-    duration = file_info.get("duration", 0) or 0
-    mime_type = file_info.get("mime_type", "Unknown") or "Unknown"
-    width = file_info.get("width", 0) or 0
-    height = file_info.get("height", 0) or 0
-    fps = file_info.get("fps", 0) or 0
-    title = file_info.get("title", "")
-    performer = file_info.get("performer", "")
-
-    icon = stream_kind_icon(mime_type)
-    kind = {"🎬": "Video", "🎵": "Audio", "🖼️": "Image", "📄": "Document"}[icon]
-    ext = os.path.splitext(file_name)[1].lstrip(".").upper() or "BIN"
-    origin = "Forwarded" if getattr(media_msg, "forward_date", None) else "Direct upload"
-
-    lines = [
-        "⚡ **STREAM READY**",
-        "",
-        f"{icon} `{_md_code(file_name)}`",
-        "",
-        f"📁 {kind} · **{ext}**  •  📊 **{format_file_size(file_size)}**",
-    ]
-    if duration > 0:
-        lines[-1] += f"  •  ⏱ **{format_duration(duration)}**"
-    if width and height:
-        res = f"{width}×{height}"
-        if fps:
-            res += f" @ {fps:g} fps"
-        lines.append(f"🎞 {res}")
-    if title or performer:
-        track = " — ".join(v for v in (title, performer) if v)
-        lines.append(f"🎧 {_md_code(track)}")
-    lines += [
-        f"🧩 `{_md_code(mime_type)}`",
-        f"📡 {origin}  •  🆔 #{media_msg.id}",
-        "",
-        "━━━━━━━━━━━━━━━━━━━━",
-        "🔗 **Stream Link**",
-        stream_link,
-        "━━━━━━━━━━━━━━━━━━━━",
-        "",
-        f"🔐 HMAC-signed  •  ⏳ Valid {format_ttl(Config.STREAM_URL_TTL)}",
-        "▸ Tap ▶️ Stream · 📥 Download · 📋 Copy",
-        "⚠️ _Allow 10–15s for initial buffering._",
-    ]
-    return "\n".join(lines)
-
-
-def format_file_size(size_bytes: int) -> str:
-    """Format file size in human-readable format."""
-    units = ["B", "KB", "MB", "GB", "TB"]
-    size = float(size_bytes)
-    unit_index = 0
-    
-    while size >= 1024.0 and unit_index < len(units) - 1:
-        size /= 1024.0
-        unit_index += 1
-    
-    return f"{size:.2f} {units[unit_index]}"
-
-
-def format_duration(seconds: int) -> str:
-    """Format duration in HH:MM:SS."""
-    if seconds == 0:
-        return "N/A"
-    
-    hours = seconds // 3600
-    minutes = (seconds % 3600) // 60
-    secs = seconds % 60
-    
-    if hours > 0:
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
-    else:
-        return f"{minutes:02d}:{secs:02d}"
 
 
 @Client.on_message(filters.command("start"))
@@ -337,8 +238,22 @@ async def generate_and_send_link(reply_to: Message, media_msg: Message):
     
     # Generate stream link
     stream_link = make_stream_url(media_msg.chat.id, media_msg.id)
-    
-    # Create beautiful inline buttons
+    origin = "Forwarded" if getattr(media_msg, "forward_date", None) else "Direct upload"
+
+    # Prefer the Bot API card: native blockquote + one-tap copy_text button.
+    sent = await send_stream_card(
+        media_msg.chat.id,
+        file_info,
+        stream_link,
+        media_msg.id,
+        origin=origin,
+        reply_to_message_id=media_msg.id,
+    )
+    if sent:
+        return
+
+    # Fallback: Pyrogram Markdown card (no one-tap button, but always works).
+    logger.info("Falling back to Pyrogram card for %s/%s", media_msg.chat.id, media_msg.id)
     buttons = [
         [
             InlineKeyboardButton("▶️ Stream Now", url=stream_link),
@@ -348,11 +263,8 @@ async def generate_and_send_link(reply_to: Message, media_msg: Message):
             InlineKeyboardButton("📋 Copy Link", callback_data=f"copy_{media_msg.chat.id}_{media_msg.id}")
         ]
     ]
-    
-    message_text = build_stream_card(file_info, stream_link, media_msg)
-    
     await reply_to.reply_text(
-        message_text,
+        build_stream_card_markdown(file_info, stream_link, media_msg.id, origin),
         reply_markup=InlineKeyboardMarkup(buttons),
         disable_web_page_preview=True
     )
