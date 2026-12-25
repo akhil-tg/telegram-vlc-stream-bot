@@ -1,13 +1,26 @@
 name: Keep Koyeb bot awake
 
+# GitHub's scheduled workflows are delayed/dropped so heavily (observed:
+# every 4-8 hours instead of every 5 minutes) that a single ping per run
+# cannot keep Koyeb's free tier awake. Instead, one run now pings /health
+# every minute for ~5.5 hours, then dispatches the next run of this same
+# workflow (which waits in the concurrency queue and starts as soon as
+# this one ends). The schedule below is only a backstop in case that
+# chain ever breaks. Note: this needs a PUBLIC repo for free runner
+# minutes, and long-running jobs may eventually be throttled by GitHub.
+
 on:
+  # Backstop trigger, in case the self-dispatch chain below breaks.
   schedule:
-    # Every 5 minutes (GitHub minimum for scheduled workflows; runs may be delayed).
-    - cron: "*/5 * * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  actions: write
 
+# Only one run at a time; a newly triggered run waits (pending) instead
+# of running alongside, so the dispatched successor starts immediately
+# when the current run finishes.
 concurrency:
   group: keep-alive
   cancel-in-progress: false
@@ -15,26 +28,44 @@ concurrency:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Hosted-runner hard cap is 360 minutes; finish before that.
+    timeout-minutes: 350
     steps:
-      - name: Ping health endpoint
+      - name: Ping health endpoint, then chain next run
         env:
           BOT_URL: ${{ vars.BOT_URL }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ -z "$BOT_URL" ]; then
             echo "::error::Repository variable BOT_URL is not set (e.g. https://your-app.koyeb.app)"
             exit 1
           fi
           url="${BOT_URL%/}/health"
-          for attempt in 1 2 3; do
-            echo "Attempt $attempt: GET $url"
-            if curl -fsS --max-time 60 "$url"; then
-              echo
-              echo "Bot instance is awake."
-              exit 0
+          start=$(date +%s)
+          # At ~325 min dispatch the successor run; stop pinging at ~340 min.
+          dispatch_at=$((start + 325 * 60))
+          end_at=$((start + 340 * 60))
+          dispatched=false
+          while [ "$(date +%s)" -lt "$end_at" ]; do
+            now=$(date +%s)
+            if [ "$dispatched" = false ] && [ "$now" -ge "$dispatch_at" ]; then
+              echo "Dispatching next keep-alive run..."
+              if gh workflow run keep-alive.yml --ref "${{ github.ref_name }}"; then
+                dispatched=true
+              else
+                echo "::warning::Dispatch failed; retrying next minute (schedule backstop also active)."
+              fi
             fi
-            echo "Attempt $attempt failed; retrying in 15s..."
-            sleep 15
+            if curl -fsS --max-time 70 "$url"; then
+              echo " $(date -u +%H:%M:%SZ) - bot is awake"
+            else
+              echo " $(date -u +%H:%M:%SZ) - ping failed, retrying next minute"
+            fi
+            sleep 50
           done
-          echo "::error::Health check failed after 3 attempts"
-          exit 1
+          if [ "$dispatched" = false ]; then
+            gh workflow run keep-alive.yml --ref "${{ github.ref_name }}" \
+              || echo "::warning::Dispatch failed; the */30 schedule backstop will start a new run."
+          fi
+          echo "Ping window complete. Successor queued (or backstop schedule will fire)."
